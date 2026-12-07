@@ -24,8 +24,11 @@ export default async function globalSetup(): Promise<void> {
     const output = (error as { stderr?: Buffer }).stderr?.toString() ?? '';
     // Prisma error codes (e.g. P1001 = cannot reach DB) carry no credentials.
     const code = /\bP\d{4}\b/.exec(output)?.[0] ?? 'unknown';
+    // `cause` keeps the original failure for debugging. Prisma messages name
+    // host/port/user at most, never the password (local test output only).
     throw new Error(
       `e2e setup: could not migrate the test database (Prisma ${code}). ${START_INFRA_HINT}`,
+      { cause: error },
     );
   }
 

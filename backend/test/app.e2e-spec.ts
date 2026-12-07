@@ -3,7 +3,6 @@ import { Test } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Redis } from 'ioredis';
 import request from 'supertest';
-import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
 import { validateEnv } from '../src/config/env.schema.js';
@@ -23,7 +22,7 @@ interface Overrides {
 
 async function createApp(
   overrides: Overrides = {},
-): Promise<NestExpressApplication<App>> {
+): Promise<NestExpressApplication> {
   const env = validateEnv({ ...process.env, CORS_ORIGINS: ALLOWED_ORIGIN });
   let builder = Test.createTestingModule({ imports: [AppModule] });
   if (overrides.prisma) {
@@ -33,7 +32,7 @@ async function createApp(
     builder = builder.overrideProvider(REDIS_CLIENT).useValue(overrides.redis);
   }
   const moduleRef = await builder.compile();
-  const app = moduleRef.createNestApplication<NestExpressApplication<App>>({
+  const app = moduleRef.createNestApplication<NestExpressApplication>({
     logger: false,
   });
   configureApp(app, env);
@@ -42,7 +41,7 @@ async function createApp(
 }
 
 describe('Health API (real PostgreSQL + Valkey)', () => {
-  let app: NestExpressApplication<App>;
+  let app: NestExpressApplication;
 
   beforeAll(async () => {
     app = await createApp();
@@ -128,7 +127,7 @@ describe('Health API (real PostgreSQL + Valkey)', () => {
 });
 
 describe('Rate limiting', () => {
-  let app: NestExpressApplication<App>;
+  let app: NestExpressApplication;
 
   beforeAll(async () => {
     app = await createApp();
@@ -156,7 +155,7 @@ describe('Rate limiting', () => {
 });
 
 describe('Health when dependencies are down', () => {
-  let app: NestExpressApplication<App>;
+  let app: NestExpressApplication;
   let deadPrisma: PrismaClient;
   let deadRedis: Redis;
 

@@ -60,4 +60,9 @@ export default tseslint.config(
     files: ['prisma/**/*.ts'],
     rules: { 'no-console': 'off' },
   },
+  {
+    // Plain-JS config files are not part of any tsconfig: lint without types.
+    files: ['**/*.mjs', '**/*.cjs', '**/*.js'],
+    ...tseslint.configs.disableTypeChecked,
+  },
 );
