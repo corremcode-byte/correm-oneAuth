@@ -33,7 +33,9 @@ describe('HealthService', () => {
     const service = makeService({
       db: () =>
         Promise.reject(
-          new Error('connect ECONNREFUSED 10.0.0.5:5432 user=oneauth password=pw'),
+          new Error(
+            'connect ECONNREFUSED 10.0.0.5:5432 user=oneauth password=pw',
+          ),
         ),
       redis: () => Promise.resolve('PONG'),
     });
@@ -45,7 +47,9 @@ describe('HealthService', () => {
     });
     expect(report.checks.redis.status).toBe('up');
     // No internal details may leak into the public report.
-    expect(JSON.stringify(report)).not.toMatch(/ECONNREFUSED|10\.0\.0\.5|password/);
+    expect(JSON.stringify(report)).not.toMatch(
+      /ECONNREFUSED|10\.0\.0\.5|password/,
+    );
   });
 
   it('reports error when redis is down', async () => {

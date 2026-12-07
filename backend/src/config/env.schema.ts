@@ -50,20 +50,21 @@ const redisUrl = z
 
 /** Base64 string that must decode to at least / exactly `bytes` bytes. */
 const base64Key = (bytes: number, exact: boolean) =>
-  z.string().refine((value) => {
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
-    const length = Buffer.from(value, 'base64').length;
-    return exact ? length === bytes : length >= bytes;
-  }, `must be base64 that decodes to ${exact ? 'exactly' : 'at least'} ${bytes} bytes`);
-
-const commaList = z
-  .string()
-  .transform((value) =>
-    value
-      .split(',')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0),
+  z.string().refine(
+    (value) => {
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
+      const length = Buffer.from(value, 'base64').length;
+      return exact ? length === bytes : length >= bytes;
+    },
+    `must be base64 that decodes to ${exact ? 'exactly' : 'at least'} ${bytes} bytes`,
   );
+
+const commaList = z.string().transform((value) =>
+  value
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0),
+);
 
 export const envSchema = z
   .object({
@@ -107,6 +108,62 @@ export const envSchema = z
       .max(3600)
       .default(600),
     JWT_KEY_ROTATION_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+
+    // ---- Passwords: Argon2id (OWASP minimum: 19 MiB, 2 iterations, p=1) ----
+    ARGON2_MEMORY_KIB: z.coerce
+      .number()
+      .int()
+      .min(19_456, 'must be at least 19456 (19 MiB, OWASP minimum)')
+      .max(4_194_304)
+      .default(19_456),
+    ARGON2_TIME_COST: z.coerce
+      .number()
+      .int()
+      .min(2, 'must be at least 2 (OWASP minimum)')
+      .max(20)
+      .default(2),
+    ARGON2_PARALLELISM: z.coerce.number().int().min(1).max(16).default(1),
+
+    // ---- Email OTP (stored hashed in Valkey, never in the database) ----
+    OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+    OTP_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+    OTP_RESEND_COOLDOWN_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(10)
+      .max(600)
+      .default(60),
+    OTP_MAX_RESENDS: z.coerce.number().int().min(0).max(10).default(3),
+
+    // ---- Device registration + device-signed requests ----
+    REGISTRATION_TICKET_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(60)
+      .max(1800)
+      .default(600),
+    DEVICE_SIGNATURE_MAX_SKEW_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(5)
+      .max(300)
+      .default(60),
+
+    // ---- Email links (invite / password reset) ----
+    APP_LINK_BASE_URL: httpUrl.optional(),
+    INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+    PASSWORD_RESET_TTL_MINUTES: z.coerce
+      .number()
+      .int()
+      .min(5)
+      .max(240)
+      .default(30),
+
+    // ---- Seed only (npm run seed): first superadmin. Never logged. ----
+    SEED_SUPERADMIN_EMAIL: z.email('must be a valid email').optional(),
+    SEED_SUPERADMIN_PASSWORD: z.string().optional(),
+    /** Dev-only escape hatch: seed the superadmin even if the password breaks the policy. */
+    SEED_SUPERADMIN_SKIP_POLICY: booleanString.default(false),
 
     // ---- Rate limiting (global default; auth endpoints get stricter limits) ----
     RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().min(1).default(60),
@@ -162,6 +219,13 @@ export const envSchema = z
     }
 
     if (env.NODE_ENV === 'production') {
+      if (env.SEED_SUPERADMIN_SKIP_POLICY) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['SEED_SUPERADMIN_SKIP_POLICY'],
+          message: 'must not be true in production',
+        });
+      }
       if (!env.PUBLIC_BASE_URL.startsWith('https://')) {
         ctx.addIssue({
           code: 'custom',
@@ -196,8 +260,13 @@ export const envSchema = z
         'PLAY_INTEGRITY_PACKAGE_NAME',
         'PLAY_INTEGRITY_SERVICE_ACCOUNT_PATH',
       ],
-      APP_ATTEST: ['APP_ATTEST_TEAM_ID', 'APP_ATTEST_BUNDLE_ID', 'APP_ATTEST_ENV'],
+      APP_ATTEST: [
+        'APP_ATTEST_TEAM_ID',
+        'APP_ATTEST_BUNDLE_ID',
+        'APP_ATTEST_ENV',
+      ],
       EMAIL_SMTP_AUTH: ['EMAIL_SMTP_USER', 'EMAIL_SMTP_PASSWORD'],
+      SEED_SUPERADMIN: ['SEED_SUPERADMIN_EMAIL', 'SEED_SUPERADMIN_PASSWORD'],
     };
     for (const [group, keys] of Object.entries(groups)) {
       const set = keys.filter((key) => env[key] !== undefined);

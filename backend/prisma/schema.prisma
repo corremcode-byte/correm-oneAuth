@@ -1,15 +1,291 @@
 // Correm OneAuth - Prisma schema (Prisma ORM 7)
 // The database URL is NOT here: it is set in ../prisma.config.ts (Prisma 7 rule).
-// Tables arrive in Phase 1 (research doc Section 8). Anything Prisma cannot model
-// (monthly partitions for audit_logs, partial / functional indexes) goes into the
-// migration SQL: `npm run migrate:dev -- --create-only --name <name>`, then edit.
+// Schema v1 = research doc Section 8 (users, devices, refresh_tokens, recovery_codes,
+// action_tokens, security_policies, audit_logs) + signing_keys (Key Service B11).
+//
+// Things Prisma cannot model live ONLY in migration SQL - review every new
+// migration (`npm run migrate:dev -- --create-only --name <name>`) and make sure
+// it does not drop them:
+//   - users_email_lower_key: UNIQUE (lower(email))
+//   - audit_logs: PARTITION BY RANGE (occurred_at), partitions in schema
+//     "audit_partitions" (not managed by Prisma), append-only triggers and
+//     audit_partitions.ensure_audit_log_partitions()
+// Partial indexes use the `partialIndexes` preview feature (Prisma >= 7.4).
 
 generator client {
-  provider     = "prisma-client"
-  output       = "../src/generated/prisma"
-  moduleFormat = "esm"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  moduleFormat    = "esm"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
   provider = "postgresql"
+}
+
+enum UserRole {
+  user
+  superadmin
+
+  @@map("user_role")
+}
+
+enum UserStatus {
+  invited
+  active
+  locked
+  disabled
+  deleted
+
+  @@map("user_status")
+}
+
+enum DevicePlatform {
+  android
+  ios
+
+  @@map("device_platform")
+}
+
+enum DeviceStatus {
+  active
+  revoked
+
+  @@map("device_status")
+}
+
+enum KeyHardwareLevel {
+  secure_enclave
+  strongbox
+  tee
+  software
+
+  @@map("key_hardware_level")
+}
+
+enum PushProvider {
+  fcm
+  apns
+
+  @@map("push_provider")
+}
+
+enum AttestationStatus {
+  not_checked
+  passed
+  failed
+  unverified
+
+  @@map("attestation_status")
+}
+
+enum AttestationMode {
+  off
+  monitor
+  enforce
+
+  @@map("attestation_mode")
+}
+
+enum ActionTokenType {
+  invite
+  password_reset
+
+  @@map("action_token_type")
+}
+
+enum SigningKeyStatus {
+  active
+  retired
+
+  @@map("signing_key_status")
+}
+
+/// One identity per person (future OIDC `sub`). Email is stored lower-case.
+model User {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  /// Always lower-case (normalised by the app). DB also has UNIQUE (lower(email)).
+  email             String     @unique
+  emailVerifiedAt   DateTime?  @map("email_verified_at") @db.Timestamptz(3)
+  name              String?
+  role              UserRole   @default(user)
+  status            UserStatus @default(invited)
+  /// Argon2id PHC string. NULL until an invited user sets a password.
+  passwordHash      String?    @map("password_hash")
+  passwordChangedAt DateTime?  @map("password_changed_at") @db.Timestamptz(3)
+  failedLoginCount  Int        @default(0) @map("failed_login_count")
+  lockedUntil       DateTime?  @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  devices             Device[]
+  refreshTokens       RefreshToken[]
+  recoveryCodes       RecoveryCode[]
+  actionTokens        ActionToken[]  @relation("ActionTokenUser")
+  createdActionTokens ActionToken[]  @relation("ActionTokenCreator")
+
+  @@map("users")
+}
+
+/// Registered phones (one installed copy of the app with a hardware key).
+model Device {
+  id                String            @id @default(uuid(7)) @db.Uuid
+  userId            String            @map("user_id") @db.Uuid
+  platform          DevicePlatform
+  model             String?
+  osVersion         String?           @map("os_version")
+  appVersion        String?           @map("app_version")
+  displayName       String?           @map("display_name")
+  /// P-256 public key, SPKI DER, base64.
+  publicKey         String            @map("public_key")
+  keyHardwareLevel  KeyHardwareLevel  @map("key_hardware_level")
+  pushProvider      PushProvider?     @map("push_provider")
+  pushToken         String?           @map("push_token")
+  attestationStatus AttestationStatus @default(not_checked) @map("attestation_status")
+  attestedAt        DateTime?         @map("attested_at") @db.Timestamptz(3)
+  lastSeenAt        DateTime?         @map("last_seen_at") @db.Timestamptz(3)
+  status            DeviceStatus      @default(active)
+  revokedAt         DateTime?         @map("revoked_at") @db.Timestamptz(3)
+  revokeReason      String?           @map("revoke_reason")
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  refreshTokens RefreshToken[]
+
+  @@index([userId], map: "devices_user_id_active_idx", where: raw("status = 'active'"))
+  @@unique([pushToken], map: "devices_push_token_key", where: raw("push_token IS NOT NULL"))
+  @@map("devices")
+}
+
+/// Rotating, device-bound refresh tokens (only the SHA-256 hash is stored).
+model RefreshToken {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  tokenHash         String    @unique @map("token_hash")
+  familyId          String    @map("family_id") @db.Uuid
+  parentId          String?   @map("parent_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  deviceId          String    @map("device_id") @db.Uuid
+  /// Idle expiry (moves forward on every rotation, capped by absoluteExpiresAt).
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(3)
+  absoluteExpiresAt DateTime  @map("absolute_expires_at") @db.Timestamptz(3)
+  usedAt            DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason      String?   @map("revoke_reason")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  device   Device        @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  parent   RefreshToken? @relation("RefreshTokenParent", fields: [parentId], references: [id], onDelete: SetNull)
+  children RefreshToken[] @relation("RefreshTokenParent")
+
+  @@index([familyId])
+  @@index([userId])
+  @@index([deviceId], map: "refresh_tokens_device_id_active_idx", where: raw("revoked_at IS NULL"))
+  @@map("refresh_tokens")
+}
+
+/// Single-use codes for lost-device recovery (only HMAC hashes are stored).
+model RecoveryCode {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  codeHash  String    @map("code_hash")
+  batchId   String    @map("batch_id") @db.Uuid
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, codeHash])
+  @@map("recovery_codes")
+}
+
+/// Email links that live longer than OTPs: invites and password resets.
+model ActionToken {
+  id         String          @id @default(uuid(7)) @db.Uuid
+  tokenHash  String          @unique @map("token_hash")
+  type       ActionTokenType
+  userId     String          @map("user_id") @db.Uuid
+  expiresAt  DateTime        @map("expires_at") @db.Timestamptz(3)
+  consumedAt DateTime?       @map("consumed_at") @db.Timestamptz(3)
+  createdBy  String?         @map("created_by") @db.Uuid
+  createdAt  DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user    User  @relation("ActionTokenUser", fields: [userId], references: [id], onDelete: Restrict)
+  creator User? @relation("ActionTokenCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([userId, type])
+  @@map("action_tokens")
+}
+
+/// One platform-wide policy row (per-organisation policies come later).
+model SecurityPolicy {
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  selfSignup          Boolean         @default(false) @map("self_signup")
+  allowedEmailDomains Json            @default("[]") @map("allowed_email_domains")
+  maxDevices          Int             @default(3) @map("max_devices")
+  attestationMode     AttestationMode @default(off) @map("attestation_mode")
+  passwordPolicy      Json            @map("password_policy")
+  lockoutPolicy       Json            @map("lockout_policy")
+  sessionPolicy       Json            @map("session_policy")
+  minAppVersion       Json            @map("min_app_version")
+  updatedBy           String?         @map("updated_by") @db.Uuid
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("security_policies")
+}
+
+/// Security event trail. Monthly partitions + append-only (see migration SQL).
+model AuditLog {
+  id            String   @default(uuid(7)) @db.Uuid
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  /// user | admin | system | anonymous
+  actorType     String   @map("actor_type")
+  actorId       String?  @map("actor_id") @db.Uuid
+  eventType     String   @map("event_type")
+  targetType    String?  @map("target_type")
+  targetId      String?  @map("target_id") @db.Uuid
+  deviceId      String?  @map("device_id") @db.Uuid
+  /// Reserved for future Correm applications (always NULL for now).
+  applicationId String?  @map("application_id") @db.Uuid
+  ip            String?  @db.Inet
+  requestId     String?  @map("request_id")
+  /// success | failure | denied
+  result        String
+  /// Never contains secrets (sanitised by AuditService).
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  // The partition key must be part of the primary key.
+  @@id([id, occurredAt])
+  @@index([actorId, occurredAt(sort: Desc)])
+  @@index([eventType, occurredAt(sort: Desc)])
+  @@index([targetId, occurredAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+/// ES256 JWT signing keys (Key Service B11). Private keys are AES-256-GCM
+/// encrypted with the KEK; never returned or logged.
+model SigningKey {
+  id                   String           @id @default(uuid(7)) @db.Uuid
+  alg                  String           @default("ES256")
+  publicJwk            Json             @map("public_jwk")
+  privateKeyCiphertext Bytes            @map("private_key_ciphertext")
+  kekId                String           @map("kek_id")
+  status               SigningKeyStatus
+  activatedAt          DateTime         @default(now()) @map("activated_at") @db.Timestamptz(3)
+  retiredAt            DateTime?        @map("retired_at") @db.Timestamptz(3)
+  /// Kept in JWKS until this time so tokens signed before rotation still verify.
+  verifyUntil          DateTime?        @map("verify_until") @db.Timestamptz(3)
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([status], map: "signing_keys_single_active_key", where: raw("status = 'active'"))
+  @@map("signing_keys")
 }

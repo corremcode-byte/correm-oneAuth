@@ -39,7 +39,8 @@ export class HealthService {
       this.probe(() => this.redis.ping()),
     ]);
     return {
-      status: database.status === 'up' && redis.status === 'up' ? 'ok' : 'error',
+      status:
+        database.status === 'up' && redis.status === 'up' ? 'ok' : 'error',
       checks: { database, redis },
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),

@@ -26,7 +26,9 @@ async function createApp(
   const env = validateEnv({ ...process.env, CORS_ORIGINS: ALLOWED_ORIGIN });
   let builder = Test.createTestingModule({ imports: [AppModule] });
   if (overrides.prisma) {
-    builder = builder.overrideProvider(PrismaService).useValue(overrides.prisma);
+    builder = builder
+      .overrideProvider(PrismaService)
+      .useValue(overrides.prisma);
   }
   if (overrides.redis) {
     builder = builder.overrideProvider(REDIS_CLIENT).useValue(overrides.redis);
@@ -103,24 +105,35 @@ describe('Health API (real PostgreSQL + Valkey)', () => {
   });
 
   it('returns a JSON 404 without stack traces for unknown routes', async () => {
-    const res = await request(app.getHttpServer()).get('/does-not-exist').expect(404);
+    const res = await request(app.getHttpServer())
+      .get('/does-not-exist')
+      .expect(404);
     expect(res.body).toMatchObject({ statusCode: 404 });
     expect(JSON.stringify(res.body)).not.toMatch(/at .*\.(js|ts):\d+/);
   });
 
   it('has applied the baseline migration to the isolated test database', async () => {
     const prisma = app.get(PrismaService);
-    const [db] = await prisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
+    const [db] = await prisma.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database() AS name`;
     expect(db?.name).toMatch(/_test$/);
 
     const rows = await prisma.$queryRaw<{ migration_name: string }[]>`
       SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL`;
-    expect(rows.map((r) => r.migration_name)).toContain('20261207000000_init');
+    expect(rows.map((r) => r.migration_name)).toEqual(
+      expect.arrayContaining([
+        '20261207000000_init',
+        '20261207100000_schema_v1',
+      ]),
+    );
   });
 
   it('uses the isolated test Redis database', () => {
     const redis = app.get<Redis>(REDIS_CLIENT);
-    const expectedDb = Number(new URL(process.env.TEST_REDIS_URL as string).pathname.slice(1) || 0);
+    const expectedDb = Number(
+      new URL(process.env.TEST_REDIS_URL as string).pathname.slice(1) || 0,
+    );
     expect(redis.options.db).toBe(expectedDb);
     expect(process.env.REDIS_URL).toBe(process.env.TEST_REDIS_URL);
   });
@@ -137,13 +150,29 @@ describe('Rate limiting', () => {
     await app.close();
   });
 
+  // Phase 1: health probes are no longer throttled (load balancers poll
+  // them), so the global limit is exercised on the public JWKS endpoint.
   it(`returns 429 after ${E2E_RATE_LIMIT_MAX} requests in the window`, async () => {
     const server = app.getHttpServer();
+    await app.get<Redis>(REDIS_CLIENT).flushdb();
     for (let i = 0; i < E2E_RATE_LIMIT_MAX; i += 1) {
+      await request(server).get('/.well-known/jwks.json').expect(200);
+    }
+    const blocked = await request(server)
+      .get('/.well-known/jwks.json')
+      .expect(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+    expect(blocked.body).toMatchObject({
+      statusCode: 429,
+      error: { code: 'RATE_LIMITED' },
+    });
+  });
+
+  it('never throttles the readiness probe', async () => {
+    const server = app.getHttpServer();
+    for (let i = 0; i < E2E_RATE_LIMIT_MAX + 5; i += 1) {
       await request(server).get('/health').expect(200);
     }
-    const blocked = await request(server).get('/health').expect(429);
-    expect(blocked.headers['retry-after']).toBeDefined();
   });
 
   it('never throttles the liveness probe', async () => {
@@ -190,8 +219,12 @@ describe('Health when dependencies are down', () => {
         redis: { status: 'down' },
       },
     });
-    expect(['timeout', 'unreachable']).toContain(res.body.checks.database.error);
-    expect(JSON.stringify(res.body)).not.toMatch(/127\.0\.0\.1|nobody|nothing|ECONNREFUSED/);
+    expect(['timeout', 'unreachable']).toContain(
+      res.body.checks.database.error,
+    );
+    expect(JSON.stringify(res.body)).not.toMatch(
+      /127\.0\.0\.1|nobody|nothing|ECONNREFUSED/,
+    );
   });
 
   it('GET /health/live still -> 200 (process is alive)', async () => {

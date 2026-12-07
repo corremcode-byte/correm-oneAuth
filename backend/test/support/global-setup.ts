@@ -42,7 +42,9 @@ export default async function globalSetup(): Promise<void> {
     await redis.connect();
     await redis.flushdb();
   } catch {
-    throw new Error(`e2e setup: test Redis is not reachable. ${START_INFRA_HINT}`);
+    throw new Error(
+      `e2e setup: test Redis is not reachable. ${START_INFRA_HINT}`,
+    );
   } finally {
     redis.disconnect();
   }

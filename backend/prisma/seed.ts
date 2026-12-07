@@ -1,34 +1,40 @@
 /**
- * Database seed (`npm run seed`).
+ * Database seed (`npm run seed`). Idempotent: run it any number of times.
  *
- * Phase 0 has no tables yet, so this only verifies the database connection.
- * Phase 1 adds idempotent seed data here (e.g. the single security_policies row).
- * Never seed real credentials or secrets.
+ * - creates the single security_policies row with the doc defaults (if none);
+ * - creates one superadmin from SEED_SUPERADMIN_EMAIL / SEED_SUPERADMIN_PASSWORD
+ *   (backend/.env) if that email does not exist yet.
+ *
+ * Logic lives in src/seed/run-seed.ts (unit tested). The password is checked
+ * against the password policy and NEVER logged.
  */
 import { PrismaPg } from '@prisma/adapter-pg';
+import { EnvValidationError, validateEnv } from '../src/config/env.schema.js';
+import { loadEnvFile } from '../src/config/load-env.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { runSeed } from '../src/seed/run-seed.js';
 
 async function main(): Promise<void> {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    throw new Error('DATABASE_URL is not set (see backend/.env.example).');
-  }
+  loadEnvFile();
+  const env = validateEnv(process.env);
 
   const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString }),
+    adapter: new PrismaPg({ connectionString: env.DATABASE_URL }),
   });
   try {
-    await prisma.$queryRaw`SELECT 1`;
-    console.log('Seed: database reachable. Nothing to seed yet (Phase 0).');
+    await runSeed(prisma, env, (line) => console.log(line));
   } finally {
     await prisma.$disconnect();
   }
 }
 
 main().catch((error: unknown) => {
-  console.error(
-    'Seed failed:',
-    error instanceof Error ? error.message : String(error),
-  );
+  // Error messages here never contain secret values (env errors name the
+  // variable only; policy errors name the rule only).
+  const message =
+    error instanceof EnvValidationError || error instanceof Error
+      ? error.message
+      : String(error);
+  console.error('Seed failed:', message);
   process.exit(1);
 });

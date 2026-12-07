@@ -1,14 +1,22 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
+import { AccountsModule } from './accounts/accounts.module.js';
+import { AdminApiModule } from './admin-api/admin-api.module.js';
+import { AuditModule } from './audit/audit.module.js';
+import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { validateEnv, type Env } from './config/env.schema.js';
+import { DevicesModule } from './devices/devices.module.js';
 import { HealthModule } from './health/health.module.js';
+import { KeysModule } from './keys/keys.module.js';
 import { buildLoggerParams } from './logging/logger.config.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { parseRedisUrl } from './redis/redis-url.js';
+import { RateLimitModule } from './rate-limit/rate-limit.module.js';
+import { RedisThrottlerStorage } from './rate-limit/redis-throttler.storage.js';
 import { RedisModule } from './redis/redis.module.js';
 
 @Module({
@@ -29,11 +37,17 @@ import { RedisModule } from './redis/redis.module.js';
           LOG_LEVEL: config.get('LOG_LEVEL', { infer: true }),
         }),
     }),
-    // Global default limit per client IP. Phase 1: Redis-backed storage +
-    // stricter per-route limits on auth endpoints.
+    // Global default limit per client IP, stored in Valkey (shared by all
+    // instances). Auth endpoints add stricter per-IP / per-account / per-device
+    // limits via @AuthRateLimit (rate-limit module).
     ThrottlerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService<Env, true>) => ({
+      imports: [RateLimitModule],
+      inject: [ConfigService, RedisThrottlerStorage],
+      useFactory: (
+        config: ConfigService<Env, true>,
+        storage: RedisThrottlerStorage,
+      ) => ({
+        storage,
         throttlers: [
           {
             name: 'default',
@@ -55,7 +69,17 @@ import { RedisModule } from './redis/redis.module.js';
     PrismaModule,
     RedisModule,
     HealthModule,
+    // Phase 1: backend core
+    AuditModule,
+    RateLimitModule,
+    KeysModule,
+    AccountsModule,
+    DevicesModule,
+    AdminApiModule,
   ],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_FILTER, useClass: AllExceptionsFilter },
+  ],
 })
 export class AppModule {}

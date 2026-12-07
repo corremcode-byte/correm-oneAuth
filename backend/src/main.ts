@@ -2,7 +2,11 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 import { configureApp } from './app.setup.js';
-import { EnvValidationError, validateEnv, type Env } from './config/env.schema.js';
+import {
+  EnvValidationError,
+  validateEnv,
+  type Env,
+} from './config/env.schema.js';
 import { loadEnvFile } from './config/load-env.js';
 
 // 1) Load backend/.env and validate BEFORE anything else: fail fast with a

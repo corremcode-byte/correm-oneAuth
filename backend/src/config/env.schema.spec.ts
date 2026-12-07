@@ -147,10 +147,22 @@ describe('validateEnv', () => {
     ['non-postgres DB URL', { DATABASE_URL: 'mysql://x@y/z' }, 'DATABASE_URL'],
     ['non-redis URL', { REDIS_URL: 'http://localhost:6379' }, 'REDIS_URL'],
     ['bad log level', { LOG_LEVEL: 'verbose' }, 'LOG_LEVEL'],
-    ['JWT alg other than ES256', { JWT_SIGNING_ALG: 'HS256' }, 'JWT_SIGNING_ALG'],
-    ['access TTL too long', { JWT_ACCESS_TOKEN_TTL_SECONDS: '86400' }, 'JWT_ACCESS_TOKEN_TTL_SECONDS'],
+    [
+      'JWT alg other than ES256',
+      { JWT_SIGNING_ALG: 'HS256' },
+      'JWT_SIGNING_ALG',
+    ],
+    [
+      'access TTL too long',
+      { JWT_ACCESS_TOKEN_TTL_SECONDS: '86400' },
+      'JWT_ACCESS_TOKEN_TTL_SECONDS',
+    ],
     ['wildcard CORS', { CORS_ORIGINS: '*' }, 'CORS_ORIGINS'],
-    ['CORS origin with path', { CORS_ORIGINS: 'http://localhost:5173/admin' }, 'CORS_ORIGINS'],
+    [
+      'CORS origin with path',
+      { CORS_ORIGINS: 'http://localhost:5173/admin' },
+      'CORS_ORIGINS',
+    ],
   ])('rejects %s', (_label, override, field) => {
     const problems = problemsOf({ ...validRaw(), ...override });
     expect(problems.some((p) => p.startsWith(`${field}:`))).toBe(true);
@@ -172,6 +184,24 @@ describe('validateEnv', () => {
         DATABASE_URL: 'postgresql://u:p@localhost:5432/oneauth_test',
       }),
     ).not.toThrow();
+  });
+
+  it('refuses SEED_SUPERADMIN_SKIP_POLICY=true in production', () => {
+    const problems = problemsOf({
+      ...validRaw(),
+      NODE_ENV: 'production',
+      SEED_SUPERADMIN_SKIP_POLICY: 'true',
+    });
+    expect(problems).toContain(
+      'SEED_SUPERADMIN_SKIP_POLICY: must not be true in production',
+    );
+    // Outside production the flag is accepted (dev-only override).
+    const dev = validateEnv({
+      ...validRaw(),
+      SEED_SUPERADMIN_SKIP_POLICY: 'true',
+    });
+    expect(dev.SEED_SUPERADMIN_SKIP_POLICY).toBe(true);
+    expect(validateEnv(validRaw()).SEED_SUPERADMIN_SKIP_POLICY).toBe(false);
   });
 
   it('requires https PUBLIC_BASE_URL in production', () => {
@@ -200,7 +230,9 @@ describe('validateEnv', () => {
       validateEnv({});
     } catch (error) {
       const message = (error as Error).message;
-      expect(message).toMatch(/^Invalid environment configuration \(\d+ problems\):/);
+      expect(message).toMatch(
+        /^Invalid environment configuration \(\d+ problems\):/,
+      );
       expect(message).toContain('backend/.env.example');
     }
   });

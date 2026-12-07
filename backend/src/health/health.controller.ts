@@ -3,6 +3,8 @@ import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { HealthService, type HealthReport } from './health.service.js';
 
+// Health probes are never rate limited (load balancers poll them often).
+@SkipThrottle()
 @Controller('health')
 export class HealthController {
   constructor(private readonly health: HealthService) {}

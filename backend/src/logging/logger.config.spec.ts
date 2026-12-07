@@ -79,8 +79,14 @@ describe('logger config', () => {
   });
 
   it('uses pretty output only in development', () => {
-    const dev = buildLoggerParams({ NODE_ENV: 'development', LOG_LEVEL: 'debug' });
-    const prod = buildLoggerParams({ NODE_ENV: 'production', LOG_LEVEL: 'info' });
+    const dev = buildLoggerParams({
+      NODE_ENV: 'development',
+      LOG_LEVEL: 'debug',
+    });
+    const prod = buildLoggerParams({
+      NODE_ENV: 'production',
+      LOG_LEVEL: 'info',
+    });
     expect(dev.pinoHttp).toHaveProperty('transport');
     expect(prod.pinoHttp).not.toHaveProperty('transport');
     expect(prod.pinoHttp).toHaveProperty('level', 'info');
