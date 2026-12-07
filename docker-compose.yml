@@ -2,11 +2,14 @@
 # Correm OneAuth - local development infrastructure
 #   PostgreSQL 16  -> databases: oneauth (dev) + oneauth_test (tests)
 #   Valkey 9       -> Redis-protocol store for challenges, OTPs, rate limits, BullMQ
-#   Mailpit        -> fake SMTP server + web inbox (http://localhost:8025)
+#   Mailpit        -> fake SMTP server + web inbox (http://localhost:8125)
 #
-# Usage (from repo root):  docker compose up -d   |   docker compose ps
-# Values come from ./.env (copy .env.example -> .env). All ports bind to
-# 127.0.0.1 only, so nothing is exposed to the network.
+# Usage (from repo root):
+#   docker compose --env-file backend/.env up -d
+#   docker compose --env-file backend/.env ps
+# There is NO root .env: values come from the "Docker Compose" section of
+# backend/.env (template: backend/.env.example). All ports bind to 127.0.0.1
+# only, so nothing is exposed to the network.
 # =============================================================================
 name: correm-oneauth
 
@@ -16,14 +19,14 @@ services:
     container_name: oneauth-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required (see .env.example)}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required (see .env.example)}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is missing: run with --env-file backend/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is missing: run with --env-file backend/.env}
       POSTGRES_DB: ${POSTGRES_DB:-oneauth}
       # Extra database created by ./docker/postgres/init/01-create-test-db.sh
       POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-oneauth_test}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5442}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -39,7 +42,7 @@ services:
     container_name: oneauth-valkey
     restart: unless-stopped
     environment:
-      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required (see .env.example)}
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?VALKEY_PASSWORD is missing: run with --env-file backend/.env}
     # AOF on (queue durability) + noeviction (required by BullMQ: queue keys must never be evicted)
     # (first arg "valkey-server" lets the image entrypoint drop root privileges)
     command:
@@ -51,7 +54,7 @@ services:
       - --requirepass
       - ${VALKEY_PASSWORD}
     ports:
-      - "127.0.0.1:${VALKEY_PORT:-6379}:6379"
+      - "127.0.0.1:${VALKEY_PORT:-6389}:6379"
     volumes:
       - valkeydata:/data
     healthcheck:
@@ -72,8 +75,8 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: 1
       MP_SMTP_AUTH_ALLOW_INSECURE: 1
     ports:
-      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025" # SMTP
-      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025" # Web inbox
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1125}:1025" # SMTP
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8125}:8025" # Web inbox
     volumes:
       - mailpitdata:/data
     healthcheck:

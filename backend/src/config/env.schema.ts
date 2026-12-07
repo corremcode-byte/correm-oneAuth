@@ -1,0 +1,275 @@
+import { z } from 'zod';
+
+/**
+ * Environment schema - single source of truth for backend configuration.
+ *
+ * Rules:
+ * - Every variable here must also be documented in backend/.env.example.
+ * - Empty strings are treated as "not set" (so `FOO=` in .env means unset).
+ * - Validation errors NEVER print values (they may be secrets), only names + reasons.
+ */
+
+const LOG_LEVELS = [
+  'fatal',
+  'error',
+  'warn',
+  'info',
+  'debug',
+  'trace',
+  'silent',
+] as const;
+
+const booleanString = z
+  .enum(['true', 'false'], { error: 'must be "true" or "false"' })
+  .transform((value) => value === 'true');
+
+const port = z.coerce
+  .number({ error: 'must be a number' })
+  .int('must be an integer')
+  .min(1, 'must be between 1 and 65535')
+  .max(65535, 'must be between 1 and 65535');
+
+const httpUrl = z.url({
+  protocol: /^https?$/,
+  error: 'must be a valid http(s) URL',
+});
+
+const postgresUrl = z
+  .string()
+  .refine(
+    (value) => /^postgres(ql)?:\/\/.+/.test(value) && URL.canParse(value),
+    'must be a postgresql:// connection URL',
+  );
+
+const redisUrl = z
+  .string()
+  .refine(
+    (value) => /^rediss?:\/\/.+/.test(value) && URL.canParse(value),
+    'must be a redis:// or rediss:// URL',
+  );
+
+/** Base64 string that must decode to at least / exactly `bytes` bytes. */
+const base64Key = (bytes: number, exact: boolean) =>
+  z.string().refine((value) => {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
+    const length = Buffer.from(value, 'base64').length;
+    return exact ? length === bytes : length >= bytes;
+  }, `must be base64 that decodes to ${exact ? 'exactly' : 'at least'} ${bytes} bytes`);
+
+const commaList = z
+  .string()
+  .transform((value) =>
+    value
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0),
+  );
+
+export const envSchema = z
+  .object({
+    // ---- Runtime ----
+    NODE_ENV: z.enum(['development', 'test', 'production']),
+    PORT: port.default(4710),
+    PUBLIC_BASE_URL: httpUrl,
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
+    LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+    CORS_ORIGINS: commaList.default([]),
+
+    // ---- Data stores ----
+    DATABASE_URL: postgresUrl,
+    TEST_DATABASE_URL: postgresUrl.optional(),
+    REDIS_URL: redisUrl,
+    TEST_REDIS_URL: redisUrl.optional(),
+
+    // ---- Keys and secrets ----
+    KEK_SOURCE: z.enum(['env'], {
+      error: 'must be "env" (secret-manager sources are added later)',
+    }),
+    KEK_ID: z.string().min(1).default('dev-kek-1'),
+    KEK: base64Key(32, true).optional(),
+    COOKIE_SECRETS: commaList.pipe(
+      z
+        .array(z.string().min(32, 'each secret must be at least 32 characters'))
+        .min(1, 'at least one secret is required'),
+    ),
+    PASSWORD_PEPPER: base64Key(32, false),
+
+    // ---- JWT (keys themselves live in the Key Service, encrypted with the KEK) ----
+    JWT_ISSUER: httpUrl,
+    JWT_AUDIENCE: z.string().min(1).default('oneauth-api'),
+    JWT_SIGNING_ALG: z
+      .enum(['ES256'], { error: 'only ES256 is allowed' })
+      .default('ES256'),
+    JWT_ACCESS_TOKEN_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(60)
+      .max(3600)
+      .default(600),
+    JWT_KEY_ROTATION_DAYS: z.coerce.number().int().min(1).max(365).default(90),
+
+    // ---- Rate limiting (global default; auth endpoints get stricter limits) ----
+    RATE_LIMIT_TTL_SECONDS: z.coerce.number().int().min(1).default(60),
+    RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(100),
+
+    // ---- Email ----
+    EMAIL_PROVIDER: z.enum(['smtp']).default('smtp'),
+    EMAIL_FROM: z.string().min(3),
+    EMAIL_SMTP_HOST: z.string().min(1),
+    EMAIL_SMTP_PORT: port,
+    EMAIL_SMTP_SECURE: booleanString.default(false),
+    EMAIL_SMTP_USER: z.string().optional(),
+    EMAIL_SMTP_PASSWORD: z.string().optional(),
+
+    // ---- Push: FCM (Android) - optional until Phase 4 ----
+    FCM_PROJECT_ID: z.string().optional(),
+    FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
+
+    // ---- Push: APNs (iOS) - optional until Phase 4 ----
+    APNS_KEY_ID: z.string().optional(),
+    APNS_TEAM_ID: z.string().optional(),
+    APNS_KEY_PATH: z.string().optional(),
+    APNS_BUNDLE_ID: z.string().optional(),
+    APNS_ENV: z.enum(['development', 'production']).optional(),
+
+    // ---- App attestation - optional until Phase 7 ----
+    PLAY_INTEGRITY_PACKAGE_NAME: z.string().optional(),
+    PLAY_INTEGRITY_SERVICE_ACCOUNT_PATH: z.string().optional(),
+    APP_ATTEST_TEAM_ID: z.string().optional(),
+    APP_ATTEST_BUNDLE_ID: z.string().optional(),
+    APP_ATTEST_ENV: z.enum(['development', 'production']).optional(),
+
+    // ---- Observability ----
+    OTEL_EXPORTER_OTLP_ENDPOINT: httpUrl.optional(),
+  })
+  .superRefine((env, ctx) => {
+    if (env.KEK_SOURCE === 'env' && env.KEK === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['KEK'],
+        message: 'is required when KEK_SOURCE=env',
+      });
+    }
+
+    // Tests must never touch a non-test database.
+    if (env.NODE_ENV === 'test' && !isTestDatabase(env.DATABASE_URL)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DATABASE_URL'],
+        message:
+          'NODE_ENV=test requires a database whose name ends with "_test"',
+      });
+    }
+
+    if (env.NODE_ENV === 'production') {
+      if (!env.PUBLIC_BASE_URL.startsWith('https://')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PUBLIC_BASE_URL'],
+          message: 'must use https in production',
+        });
+      }
+    }
+
+    // Explicit origins only ("*" is never allowed: the admin uses credentials).
+    for (const origin of env.CORS_ORIGINS) {
+      if (!isOrigin(origin)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CORS_ORIGINS'],
+          message: `"${origin}" is not an origin (scheme://host[:port], no path)`,
+        });
+      }
+    }
+
+    // Integration groups: either configure all variables of a group or none.
+    const groups: Record<string, (keyof typeof env)[]> = {
+      FCM: ['FCM_PROJECT_ID', 'FCM_SERVICE_ACCOUNT_PATH'],
+      APNS: [
+        'APNS_KEY_ID',
+        'APNS_TEAM_ID',
+        'APNS_KEY_PATH',
+        'APNS_BUNDLE_ID',
+        'APNS_ENV',
+      ],
+      PLAY_INTEGRITY: [
+        'PLAY_INTEGRITY_PACKAGE_NAME',
+        'PLAY_INTEGRITY_SERVICE_ACCOUNT_PATH',
+      ],
+      APP_ATTEST: ['APP_ATTEST_TEAM_ID', 'APP_ATTEST_BUNDLE_ID', 'APP_ATTEST_ENV'],
+      EMAIL_SMTP_AUTH: ['EMAIL_SMTP_USER', 'EMAIL_SMTP_PASSWORD'],
+    };
+    for (const [group, keys] of Object.entries(groups)) {
+      const set = keys.filter((key) => env[key] !== undefined);
+      if (set.length > 0 && set.length < keys.length) {
+        for (const key of keys.filter((k) => env[k] === undefined)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `is required because other ${group} variables are set`,
+          });
+        }
+      }
+    }
+  });
+
+export type Env = z.output<typeof envSchema>;
+
+export class EnvValidationError extends Error {
+  constructor(public readonly problems: string[]) {
+    super(
+      [
+        `Invalid environment configuration (${problems.length} problem${problems.length === 1 ? '' : 's'}):`,
+        ...problems.map((problem) => `  - ${problem}`),
+        'Fix backend/.env (see backend/.env.example) and restart.',
+      ].join('\n'),
+    );
+    this.name = 'EnvValidationError';
+  }
+}
+
+/**
+ * Validates raw environment variables. Throws EnvValidationError listing
+ * every problem (names and reasons only - never values).
+ */
+export function validateEnv(raw: Record<string, unknown>): Env {
+  const cleaned = Object.fromEntries(
+    Object.entries(raw).filter(
+      ([, value]) => !(typeof value === 'string' && value.trim() === ''),
+    ),
+  );
+  const result = envSchema.safeParse(cleaned);
+  if (result.success) {
+    return result.data;
+  }
+
+  const problems = result.error.issues.map((issue) => {
+    const name = issue.path.map(String).join('.') || '(root)';
+    const missing = issue.path.length === 1 && cleaned[name] === undefined;
+    return missing && issue.code === 'invalid_type'
+      ? `${name}: is required but missing`
+      : `${name}: ${issue.message}`;
+  });
+  throw new EnvValidationError([...new Set(problems)]);
+}
+
+export function isTestDatabase(databaseUrl: string): boolean {
+  try {
+    const name = new URL(databaseUrl).pathname.replace(/^\//, '');
+    return name.endsWith('_test');
+  } catch {
+    return false;
+  }
+}
+
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      url.origin === value
+    );
+  } catch {
+    return false;
+  }
+}

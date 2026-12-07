@@ -1,0 +1,15 @@
+// Correm OneAuth - Prisma schema (Prisma ORM 7)
+// The database URL is NOT here: it is set in ../prisma.config.ts (Prisma 7 rule).
+// Tables arrive in Phase 1 (research doc Section 8). Anything Prisma cannot model
+// (monthly partitions for audit_logs, partial / functional indexes) goes into the
+// migration SQL: `npm run migrate:dev -- --create-only --name <name>`, then edit.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}

@@ -26,6 +26,18 @@ Source of truth: `docs/Correm_OneAuth_Technical_Research.md` (v2.0). Progress tr
 | `docs/` | Research doc + `PHASES.md` |
 | `docker-compose.yml` | Dev infra: PostgreSQL 16, Valkey, Mailpit (fake SMTP) |
 
+## Local ports (shared dev machine — these were free; do not use defaults like 3000/5173/5432/6379)
+
+| Service | Host port |
+|---|---|
+| Backend API | 4710 |
+| Frontend (Vite dev / preview) | 5710 / 5711 |
+| PostgreSQL (docker) | 5442 |
+| Valkey (docker) | 6389 |
+| Mailpit SMTP / inbox (docker) | 1125 / 8125 |
+
+Change a port in `backend/.env(.example)`, `frontend/.env(.example)`, `frontend/vite.config.ts`, `frontend/playwright.config.ts` together.
+
 ## Technical notes (read before coding)
 
 - **Backend is ESM.** Relative imports end in `.js`; use `import.meta.dirname`, not `__dirname`.
