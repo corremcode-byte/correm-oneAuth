@@ -30,7 +30,43 @@ Source of truth: [Correm_OneAuth_Technical_Research.md](Correm_OneAuth_Technical
 
 ### Tested
 
-See "Verification results" below (filled in with real command output at the end of the phase).
+- Backend unit tests (Vitest): env validation (fail-fast, no values in errors, missing/invalid/cross-field rules), Redis URL parsing, logger redaction / request id / query stripping, health service (ok / down / timeout) and controller (200 / 503, no-store).
+- Backend e2e (Supertest, real PostgreSQL + Valkey — needs Docker): health 200, live, security headers, request id, CORS allow-list, 404, migration applied to `oneauth_test`, rate limit 429, dependencies down → 503.
+- Frontend component/unit tests (Vitest + RTL): config parsing, API client (timeout, abort, network, HTTP, parse errors), health UI states (loading, ok, degraded, unreachable, timeout, HTTP error, bad response, retry + duplicate-click guard), routing + 404.
+- Frontend e2e (Playwright, backend mocked): healthy shell page, degraded 503, network failure then retry.
+
+### Verification results (2026-12-07, Windows dev machine without Docker)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | backend `npm run prisma:generate` | PASS (Prisma Client 7.10.1 generated) |
+| 2 | backend `npm run typecheck` | PASS (0 errors) |
+| 3 | backend `npm run lint` | PASS (0 errors, 0 warnings) |
+| 4 | backend `npm test` | PASS — 5 files, 49/49 tests |
+| 5 | backend `npm run build` | PASS |
+| 6 | backend `npm start` on 4710: `GET /health/live` / `GET /health` | PASS — 200 `{"status":"ok"}` / 503 with database + redis `down` (`unreachable`), `Cache-Control: no-store`; no secret values in logs |
+| 7 | backend start with `KEK` removed from `.env` | PASS — exit code 1, `KEK: is required when KEK_SOURCE=env`, no values printed; `.env` restored |
+| 8 | frontend `npm run typecheck` | PASS (0 errors) |
+| 9 | frontend `npm run lint` | PASS (0 errors, 0 warnings) |
+| 10 | frontend `npm test` | PASS — 4 files, 28/28 tests |
+| 11 | frontend `npm run build` | PASS (JS 263.9 kB, gzip 84.2 kB) |
+| 12 | frontend dev server on 5710 | PASS — HTTP 200, title "Correm OneAuth Admin" |
+| 13 | frontend `npm run test:e2e` (Playwright, Chromium) | PASS — 3/3 |
+| 14 | `git ls-files` contains no `.env`, `node_modules`, `.pem`, `.key`, `dist/` | PASS (only `.env.example` files tracked) |
+
+Fixed during verification (root causes):
+- Interrupted/concurrent `npm install` runs on the slow HDD left packages with missing files (e.g. `vary/index.js`, `@prisma/config/dist/index.d.ts`) → found by comparing installed files with the registry tarballs, removed the broken folders, reinstalled.
+- Backend lint: plain-JS config files linted without type info; `cause` attached in the e2e global setup error.
+- Backend typecheck: e2e spec used a wrong generic (`NestExpressApplication<App>`).
+- Env error formatting (zod 4): a missing enum variable (`NODE_ENV`, `KEK_SOURCE`) is now reported as "is required but missing", and list items are reported under the variable name (`COOKIE_SECRETS: item #2 …`). Regression tests added.
+- Frontend lint: unnecessary type assertions; `setState` inside an effect in `use-health.ts` (refactored).
+
+**PENDING — needs a machine with Docker** (run from repo root / `backend/`):
+1. `docker compose --env-file backend/.env up -d` → all 3 services `healthy`
+2. `npm run migrate` (applies `20261207000000_init`)
+3. `npm run seed`
+4. `npm run test:e2e` (backend; currently fails fast with `Prisma P1001 … start the dev infrastructure first`, as designed)
+5. `GET http://localhost:4710/health` → 200 with database + redis `up`
 
 ### Known gaps / follow-ups
 
@@ -38,3 +74,4 @@ See "Verification results" below (filled in with real command output at the end 
 - Rate-limit counters are in memory; Phase 1 moves them to Valkey (custom `ThrottlerStorage`; the community Redis storage package does not support NestJS 12 yet) and adds strict per-route limits on auth endpoints.
 - `KEK_SOURCE` supports only `env`; secret-manager source is a later phase.
 - No CI pipeline yet.
+- Dev machine: the repo is on drive C: (HDD, shared by many users), so `npm install` is very slow and interrupted installs can leave packages half-extracted. Moving the repo to D: (NVMe SSD) is recommended.
