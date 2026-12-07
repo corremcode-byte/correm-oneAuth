@@ -85,6 +85,25 @@ describe('validateEnv', () => {
     }
   });
 
+  it('reports a missing enum variable as missing (not as a bad option)', () => {
+    const { NODE_ENV: _n, KEK_SOURCE: _k, ...rest } = validRaw();
+    const problems = problemsOf(rest);
+    expect(problems).toEqual([
+      'NODE_ENV: is required but missing',
+      'KEK_SOURCE: is required but missing',
+    ]);
+  });
+
+  it('names the list variable and the failing item number', () => {
+    const problems = problemsOf({
+      ...validRaw(),
+      COOKIE_SECRETS: `${COOKIE},too-short`,
+    });
+    expect(problems).toEqual([
+      'COOKIE_SECRETS: item #2 each secret must be at least 32 characters',
+    ]);
+  });
+
   it('treats empty strings as missing', () => {
     const problems = problemsOf({ ...validRaw(), DATABASE_URL: '  ' });
     expect(problems).toEqual(['DATABASE_URL: is required but missing']);
