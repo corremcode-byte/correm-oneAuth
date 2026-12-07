@@ -244,10 +244,19 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   }
 
   const problems = result.error.issues.map((issue) => {
-    const name = issue.path.map(String).join('.') || '(root)';
-    const missing = issue.path.length === 1 && cleaned[name] === undefined;
-    return missing && issue.code === 'invalid_type'
-      ? `${name}: is required but missing`
+    // Always report the variable name (first path segment). List variables
+    // (e.g. COOKIE_SECRETS) get the failing item number in the message instead.
+    const name = issue.path.length > 0 ? String(issue.path[0]) : '(root)';
+    const item = issue.path[1];
+    // zod 4 reports a missing value as `invalid_type` (strings/numbers) or
+    // `invalid_value` (enums); cross-field rules (`custom`) keep their message.
+    const missing =
+      issue.path.length === 1 &&
+      cleaned[name] === undefined &&
+      issue.code !== 'custom';
+    if (missing) return `${name}: is required but missing`;
+    return typeof item === 'number'
+      ? `${name}: item #${item + 1} ${issue.message}`
       : `${name}: ${issue.message}`;
   });
   throw new EnvValidationError([...new Set(problems)]);
