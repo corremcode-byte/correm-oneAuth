@@ -47,6 +47,14 @@ export const AUTH_RATE_LIMITS = {
   deviceRegister: [{ by: ['ip'], limit: 10, windowSeconds: 60 }],
   deviceSensitive: [{ by: ['device'], limit: 30, windowSeconds: 60 }],
   me: [{ by: ['user'], limit: 120, windowSeconds: 60 }],
+  // Phase 4: push approvals (doc 9.x MFA fatigue + B12)
+  challengeRead: [{ by: ['device'], limit: 60, windowSeconds: 60 }],
+  challengeRespond: [
+    { by: ['device'], limit: 20, windowSeconds: 60 },
+    { by: ['user'], limit: 30, windowSeconds: 300 },
+  ],
+  challengeStatus: [{ by: ['ip'], limit: 90, windowSeconds: 60 }],
+  pushToken: [{ by: ['device'], limit: 10, windowSeconds: 60 }],
   admin: [{ by: ['user'], limit: 120, windowSeconds: 60 }],
 } as const satisfies Record<string, readonly RateLimitRule[]>;
 

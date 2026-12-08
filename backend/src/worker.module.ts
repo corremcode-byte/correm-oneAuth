@@ -7,12 +7,13 @@ import { validateEnv, type Env } from './config/env.schema.js';
 import { buildLoggerParams } from './logging/logger.config.js';
 import { MaintenanceModule } from './maintenance/maintenance.module.js';
 import { NotificationsWorkerModule } from './notifications/notifications.module.js';
+import { PushWorkerModule } from './push/push.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { parseRedisUrl } from './redis/redis-url.js';
 import { RedisModule } from './redis/redis.module.js';
 
 /**
- * Background worker process (`npm run worker`): email delivery + maintenance
+ * Background worker process (`npm run worker`): email + push delivery and maintenance
  * jobs. No HTTP server. Runs as a separate process so slow SMTP or cron work
  * never blocks API requests.
  */
@@ -43,6 +44,7 @@ import { RedisModule } from './redis/redis.module.js';
     RedisModule,
     AuditModule,
     NotificationsWorkerModule,
+    PushWorkerModule,
     MaintenanceModule,
   ],
 })

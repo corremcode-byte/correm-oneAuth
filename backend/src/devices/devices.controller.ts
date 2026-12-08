@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -19,6 +20,8 @@ import { AuthRateLimit } from '../rate-limit/auth-rate-limit.interceptor.js';
 import { DeviceSignatureGuard } from './device-signature.guard.js';
 import {
   deviceIdParamSchema,
+  pushTokenSchema,
+  type PushTokenInput,
   registerDeviceSchema,
   type RegisterDeviceInput,
 } from './devices.schemas.js';
@@ -57,6 +60,23 @@ export class DevicesController {
     @CurrentAuth() auth: AuthContext,
   ): Promise<{ devices: DeviceView[] }> {
     return { devices: await this.devices.list(auth.userId) };
+  }
+
+  @Patch('me/push-token')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @AuthRateLimit('pushToken')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Set, change or clear the FCM / APNs token of this phone (device-signed request)',
+  })
+  async updatePushToken(
+    @Body(new ZodValidationPipe(pushTokenSchema)) body: PushTokenInput,
+    @CurrentAuth() auth: AuthContext,
+    @Ctx() ctx: RequestContext,
+  ): Promise<void> {
+    await this.devices.updatePushToken(auth.userId, auth.deviceId, body, ctx);
   }
 
   @Delete(':id')

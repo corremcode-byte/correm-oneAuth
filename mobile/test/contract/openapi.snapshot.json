@@ -1,0 +1,92 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Correm OneAuth API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {}
+    },
+    "/health/live": {
+      "get": {}
+    },
+    "/.well-known/jwks.json": {
+      "get": {}
+    },
+    "/auth/login": {
+      "post": {}
+    },
+    "/auth/register": {
+      "post": {}
+    },
+    "/auth/verify-otp": {
+      "post": {}
+    },
+    "/auth/otp/resend": {
+      "post": {}
+    },
+    "/auth/refresh": {
+      "post": {}
+    },
+    "/auth/logout": {
+      "post": {}
+    },
+    "/auth/password/change": {
+      "post": {}
+    },
+    "/auth/password/forgot": {
+      "post": {}
+    },
+    "/auth/password/reset": {
+      "post": {}
+    },
+    "/auth/invite/accept": {
+      "post": {}
+    },
+    "/auth/recovery/use": {
+      "post": {}
+    },
+    "/me": {
+      "get": {}
+    },
+    "/me/recovery-codes": {
+      "post": {}
+    },
+    "/challenges/pending": {
+      "get": {}
+    },
+    "/challenges/{id}": {
+      "get": {}
+    },
+    "/challenges/{id}/response": {
+      "post": {}
+    },
+    "/auth/challenge-status": {
+      "get": {},
+      "delete": {}
+    },
+    "/devices": {
+      "post": {},
+      "get": {}
+    },
+    "/devices/me/push-token": {
+      "patch": {}
+    },
+    "/devices/{id}": {
+      "delete": {}
+    },
+    "/admin/users/invite": {
+      "post": {}
+    },
+    "/admin/users": {
+      "get": {}
+    },
+    "/admin/users/{id}/status": {
+      "patch": {}
+    },
+    "/admin/audit": {
+      "get": {}
+    }
+  }
+}

@@ -203,6 +203,21 @@ describe('AdminUsersService', () => {
       );
     });
 
+    it.each(['', '   '])(
+      'uses PUBLIC_BASE_URL when APP_LINK_BASE_URL is blank (%j)',
+      async (blank) => {
+        const s = makeService({ APP_LINK_BASE_URL: blank });
+        await s.service.invite(admin, input, ctx);
+        expect(s.notifications.sendEmail).toHaveBeenCalledWith(
+          'bob@example.com',
+          'invite',
+          expect.objectContaining({
+            inviteUrl: `https://api.example.com/invite#token=${TOKEN}`,
+          }),
+        );
+      },
+    );
+
     it.each(['active', 'disabled', 'locked', 'deleted'])(
       'existing %s user -> 409 USER_EXISTS, nothing sent',
       async (status) => {

@@ -20,7 +20,10 @@ import {
   type AttestationOutcome,
   type AttestationVerifier,
 } from './attestation.js';
-import type { RegisterDeviceInput } from './devices.schemas.js';
+import type {
+  PushTokenInput,
+  RegisterDeviceInput,
+} from './devices.schemas.js';
 import {
   parseP256PublicKey,
   registrationMessage,
@@ -280,11 +283,12 @@ export class DevicesService {
       if (outcome.error === 'approval_required') {
         return fail(
           new ApiError(
-            HttpStatus.NOT_IMPLEMENTED,
-            ErrorCode.APPROVAL_NOT_AVAILABLE,
-            'This account already has a device. Approval from that device is not available yet.',
+            HttpStatus.CONFLICT,
+            ErrorCode.APPROVAL_REQUIRED,
+            'This account already has a device. Sign in again and approve this phone from your other device.',
             {
               nextStep: 'approval_required',
+              fallback: 'POST /auth/recovery/use',
             },
           ),
           'approval_required',
@@ -416,6 +420,57 @@ export class DevicesService {
       deviceId: actorDeviceId ?? deviceId,
       ctx,
       metadata: { reason },
+    });
+  }
+
+  /**
+   * PATCH /devices/me/push-token (device-signed). A token can belong to one
+   * device only: if a reinstall left it on an older row, it is moved here.
+   * null/null clears it (push off; approvals still work by pull).
+   */
+  async updatePushToken(
+    userId: string,
+    deviceId: string,
+    input: PushTokenInput,
+    ctx: RequestContext,
+  ): Promise<void> {
+    const movedFrom = await this.prisma.$transaction(async (tx) => {
+      const device = await tx.device.findFirst({
+        where: { id: deviceId, userId, status: 'active' },
+        select: { id: true },
+      });
+      if (!device) throw ApiError.notFound('Device not found.');
+      let moved = 0;
+      if (input.pushToken !== null) {
+        const others = await tx.device.updateMany({
+          where: { pushToken: input.pushToken, id: { not: deviceId } },
+          data: { pushToken: null, pushProvider: null },
+        });
+        moved = others.count;
+      }
+      await tx.device.update({
+        where: { id: deviceId },
+        data: {
+          pushToken: input.pushToken,
+          pushProvider: input.pushProvider,
+        },
+      });
+      return moved;
+    });
+    await this.audit.record({
+      eventType: AuditEvent.DEVICE_PUSH_TOKEN_UPDATED,
+      result: 'success',
+      actorType: 'user',
+      actorId: userId,
+      targetType: 'device',
+      targetId: deviceId,
+      deviceId,
+      ctx,
+      metadata: {
+        provider: input.pushProvider,
+        cleared: input.pushToken === null,
+        movedFromOtherDevice: movedFrom > 0,
+      },
     });
   }
 }

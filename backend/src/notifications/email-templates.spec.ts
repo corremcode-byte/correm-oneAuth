@@ -24,6 +24,14 @@ const SAMPLE: { [K in EmailTemplate]: EmailTemplateData[K] } = {
   refresh_reuse: { at: '2026-12-07 10:00' },
   lockout: { until: '2026-12-07 10:15' },
   signup_attempt: {},
+  approval_not_me_admin: {
+    userEmail: 'ana@example.com',
+    application: 'oneauth-admin',
+    at: '2026-12-08 10:00',
+    ip: '203.0.113.7',
+    location: 'Unknown location',
+  },
+  approval_lock: { until: '2026-12-08 10:30', reason: 'not_me' },
 };
 
 const FOOTER = 'Never share codes or links from OneAuth emails with anyone.';
@@ -154,5 +162,28 @@ describe('renderEmail', () => {
     expect(() => renderEmail('nope' as EmailTemplate, {})).toThrow(
       'Unknown email template: nope',
     );
+  });
+});
+
+describe('approval templates (Phase 4)', () => {
+  it('not-me admin alert names the user, app, IP and location (escaped in HTML)', () => {
+    const email = renderEmail('approval_not_me_admin', {
+      ...SAMPLE.approval_not_me_admin,
+      userEmail: '<x>@example.com',
+    });
+    expect(email.text).toContain('<x>@example.com');
+    expect(email.text).toContain('oneauth-admin');
+    expect(email.text).toContain('203.0.113.7');
+    expect(email.html).toContain('&lt;x&gt;@example.com');
+    expect(email.html).not.toContain('<x>@example.com');
+  });
+
+  it('approval lock email explains the reason', () => {
+    expect(
+      renderEmail('approval_lock', { until: 'T', reason: 'not_me' }).text,
+    ).toContain("wasn't me");
+    expect(
+      renderEmail('approval_lock', { until: 'T', reason: 'denials' }).text,
+    ).toContain('were denied');
   });
 });

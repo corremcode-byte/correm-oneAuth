@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ChallengesModule } from '../challenges/challenges.module.js';
 import { CredentialsModule } from '../credentials/credentials.module.js';
 import { DevicesModule } from '../devices/devices.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
@@ -16,6 +17,7 @@ import { PasswordService } from './password.service.js';
 /** Accounts & Auth (B1). */
 @Module({
   imports: [
+    ChallengesModule,
     CredentialsModule,
     DevicesModule,
     NotificationsModule,

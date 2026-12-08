@@ -128,6 +128,11 @@ describe('Auth API (e2e)', () => {
           .post('/auth/login')
           .send({ email: user.email, password: `wrong-password-${i}xx` });
       }
+      // The lockout email sits in the BullMQ queue, which lives in the same
+      // Redis DB: check it BEFORE the next flushRedis wipes it.
+      await vi.waitFor(async () =>
+        expect(await lastEmail(app, user.email, 'lockout')).toBeDefined(),
+      );
       await flushRedis(app);
       const res = await request(server())
         .post('/auth/login')
@@ -135,7 +140,6 @@ describe('Auth API (e2e)', () => {
         .expect(429);
       expect(res.body.error.code).toBe('TOO_MANY_ATTEMPTS');
       expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
-      expect(await lastEmail(app, user.email, 'lockout')).toBeDefined();
       const row = await prisma.user.findUniqueOrThrow({
         where: { id: user.id },
       });
@@ -158,18 +162,22 @@ describe('Auth API (e2e)', () => {
       expect(res.headers['retry-after']).toBeDefined();
     });
 
-    it('second device -> 501 APPROVAL_NOT_AVAILABLE (Phase 4 feature)', async () => {
+    it('second device -> 200 approval_required with the number for the new screen (Phase 4)', async () => {
       const user = await createUser(app);
       await signInFirstDevice(app, user.email);
       await flushRedis(app);
       const res = await request(server())
         .post('/auth/login')
         .send({ email: user.email, password: user.password })
-        .expect(501);
-      expect(res.body.error).toMatchObject({
-        code: 'APPROVAL_NOT_AVAILABLE',
-        details: { nextStep: 'approval_required' },
+        .expect(200);
+      expect(res.body).toMatchObject({
+        status: 'approval_required',
+        number: expect.stringMatching(/^\d{2}$/) as string,
+        challengeToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) as string,
+        expiresIn: 120,
+        fallback: 'recovery_code',
       });
+      expect(res.body.otpId).toBeUndefined();
     });
 
     it('duplicate submit: two parallel logins both get an OTP, each OTP usable once', async () => {
@@ -289,7 +297,7 @@ describe('Auth API (e2e)', () => {
       expect([a.status, b.status].sort()).toEqual([201, 400]);
     });
 
-    it('signature by a different key -> 400 and the ticket is NOT consumed', async () => {
+    it('signature by a different key -> 401 DEVICE_SIGNATURE_INVALID and the ticket is NOT consumed', async () => {
       const user = await createUser(app);
       const login = await request(server())
         .post('/auth/login')
@@ -310,7 +318,9 @@ describe('Auth API (e2e)', () => {
           platform: 'ios',
           keyHardwareLevel: 'secure_enclave',
         });
-      expect(bad.status).toBe(400);
+      // Same contract as the unit spec and the request-signature guard.
+      expect(bad.status).toBe(401);
+      expect(bad.body.error.code).toBe('DEVICE_SIGNATURE_INVALID');
       const good = await registerDevice(app, ticket);
       expect(good.status).toBe(201);
     });
@@ -353,9 +363,10 @@ describe('Auth API (e2e)', () => {
       }
     });
 
-    it('max_devices enforced -> 409 MAX_DEVICES_REACHED (and ticket stays unusable for others)', async () => {
-      // Phase 1: a 2nd device needs approval (501) first, so the cap is
-      // exercised with max_devices = 0.
+    it('max_devices = 0 in the DB is clamped to 1: the first device still registers', async () => {
+      // PoliciesService never allows fewer than 1 device (a 0 would lock every
+      // user out). MAX_DEVICES_REACHED through the API (approved 2nd device)
+      // is covered in challenges.e2e-spec.ts (Phase 4).
       await setPolicy(app, { maxDevices: 0 });
       try {
         const user = await createUser(app);
@@ -369,10 +380,9 @@ describe('Auth API (e2e)', () => {
             .send({ otpId: login.body.otpId, code })
         ).body;
         const res = await registerDevice(app, ticket);
-        expect(res.status).toBe(409);
-        expect(res.body.error.code).toBe('MAX_DEVICES_REACHED');
+        expect(res.status).toBe(201);
         expect(await prisma.device.count({ where: { userId: user.id } })).toBe(
-          0,
+          1,
         );
       } finally {
         await setPolicy(app, { maxDevices: 3 });
@@ -733,13 +743,11 @@ describe('Auth API (e2e)', () => {
       await refreshRequest(app, old).expect(401);
 
       await flushRedis(app);
-      const reuse = await request(server())
-        .post('/auth/recovery/use')
-        .send({
-          email: user.email,
-          password: user.password,
-          recoveryCode: code,
-        });
+      const reuse = await request(server()).post('/auth/recovery/use').send({
+        email: user.email,
+        password: user.password,
+        recoveryCode: code,
+      });
       expect(reuse.status).toBe(401);
     });
 

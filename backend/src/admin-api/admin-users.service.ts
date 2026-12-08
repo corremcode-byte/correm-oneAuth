@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ActionTokensService } from '../accounts/action-tokens.service.js';
-import { actionLink } from '../accounts/password.service.js';
+import { actionLink, linkBaseFrom } from '../accounts/password.service.js';
 import { AuditEvent } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../common/auth/auth-context.js';
@@ -78,9 +78,7 @@ export class AdminUsersService {
     private readonly audit: AuditService,
     config: ConfigService<Env, true>,
   ) {
-    this.linkBase =
-      config.get('APP_LINK_BASE_URL', { infer: true }) ??
-      config.get('PUBLIC_BASE_URL', { infer: true });
+    this.linkBase = linkBaseFrom(config);
     this.inviteTtlHours = config.get('INVITE_TTL_HOURS', { infer: true });
   }
 

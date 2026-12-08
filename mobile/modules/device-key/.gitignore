@@ -1,0 +1,11 @@
+# Gradle / Android Studio output when the module is built inside the app
+android/build/
+android/.gradle/
+android/.cxx/
+android/local.properties
+*.iml
+
+# Xcode / CocoaPods user data
+ios/build/
+*.xcuserstate
+xcuserdata/

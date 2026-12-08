@@ -10,3 +10,19 @@ export const EMAIL_JOB_OPTIONS = {
   removeOnComplete: { age: 3_600, count: 1_000 },
   removeOnFail: { age: 7 * 24 * 3_600 },
 } as const;
+
+/** Push jobs (B7): one job per (challenge, device). Data = ids only. */
+export const PUSH_QUEUE = 'push';
+
+/**
+ * Challenges live 2 minutes, so retries are short: base 2 s exponential
+ * (2, 4, 8 s ...). A job for a challenge that is no longer pending is skipped.
+ */
+export function pushJobOptions(attempts: number, baseDelayMs: number) {
+  return {
+    attempts,
+    backoff: { type: 'exponential', delay: baseDelayMs },
+    removeOnComplete: { age: 3_600, count: 1_000 },
+    removeOnFail: { age: 24 * 3_600 },
+  } as const;
+}

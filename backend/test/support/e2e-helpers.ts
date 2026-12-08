@@ -48,7 +48,34 @@ export async function createTestApp(): Promise<NestExpressApplication> {
   });
   configureApp(app, env);
   await app.init();
+  await waitForRedisReady(app);
   return app;
+}
+
+/**
+ * The shared Redis client connects asynchronously and has the offline queue
+ * disabled (fail fast in production), so a request sent right after
+ * app.init() could see "Stream isn't writeable". Tests wait for 'ready'.
+ * 15 s: several suites connect in parallel and a loaded dev machine can
+ * take more than 5 s (seen once as a flaky admin suite failure).
+ */
+export async function waitForRedisReady(
+  app: NestExpressApplication,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const redis = app.get<Redis>(REDIS_CLIENT);
+  if (redis.status === 'ready') return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      redis.off('ready', onReady);
+      reject(new Error(`Redis not ready after ${timeoutMs} ms`));
+    }, timeoutMs);
+    function onReady(): void {
+      clearTimeout(timer);
+      resolve();
+    }
+    redis.once('ready', onReady);
+  });
 }
 
 /**

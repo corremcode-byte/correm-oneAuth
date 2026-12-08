@@ -25,6 +25,20 @@ export const lockoutPolicySchema = z.object({
   /** Failed logins from one IP (any account) within ipWindowSeconds before delays start. */
   ipMaxFailedAttempts: z.number().int().min(5).max(1000).default(20),
   ipWindowSeconds: z.number().int().min(60).max(86_400).default(900),
+  /**
+   * MFA fatigue (doc 9.x): push denials within approvalDenialWindowSeconds
+   * before the account is locked for approvalLockSeconds.
+   */
+  approvalMaxDenials: z.number().int().min(2).max(50).default(3),
+  approvalDenialWindowSeconds: z
+    .number()
+    .int()
+    .min(60)
+    .max(86_400)
+    .default(900),
+  approvalLockSeconds: z.number().int().min(60).max(86_400).default(900),
+  /** "This wasn't me" locks the account at once (doc 4.6) for this long. */
+  notMeLockSeconds: z.number().int().min(60).max(86_400).default(1_800),
 });
 
 export const sessionPolicySchema = z.object({

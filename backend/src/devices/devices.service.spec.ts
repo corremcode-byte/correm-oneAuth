@@ -105,6 +105,7 @@ function setup(opts: Opts = {}) {
       update: vi.fn().mockResolvedValue({}),
     },
     device: {
+      findFirst: vi.fn().mockResolvedValue({ id: NEW_DEVICE_ID }),
       count: vi.fn().mockResolvedValue(opts.activeCount ?? 0),
       findMany: vi.fn().mockResolvedValue(opts.others ?? []),
       update: vi.fn().mockResolvedValue({}),
@@ -129,12 +130,10 @@ function setup(opts: Opts = {}) {
     device: { findMany: vi.fn(), findFirst: vi.fn() },
   };
   const refreshTokens = {
-    issueForNewSession: vi
-      .fn()
-      .mockResolvedValue({
-        refreshToken: 'refresh-raw',
-        expiresAt: new Date('2027-01-06T10:00:00.000Z'),
-      }),
+    issueForNewSession: vi.fn().mockResolvedValue({
+      refreshToken: 'refresh-raw',
+      expiresAt: new Date('2027-01-06T10:00:00.000Z'),
+    }),
     revokeForDevice: vi.fn().mockResolvedValue(1),
   };
   const accessTokens = {
@@ -615,14 +614,17 @@ describe('DevicesService.register', () => {
   });
 
   describe('device limits and purposes', () => {
-    it('first_device purpose but the user already has an active device -> 501 APPROVAL_NOT_AVAILABLE', async () => {
+    it('first_device purpose but the user already has an active device -> 409 APPROVAL_REQUIRED', async () => {
       const s = setup({ activeCount: 1 });
       const error = await expectApiError(
         s.service.register(baseInput(), ctx),
-        501,
-        ErrorCode.APPROVAL_NOT_AVAILABLE,
+        409,
+        ErrorCode.APPROVAL_REQUIRED,
       );
-      expect(error.details).toEqual({ nextStep: 'approval_required' });
+      expect(error.details).toEqual({
+        nextStep: 'approval_required',
+        fallback: 'POST /auth/recovery/use',
+      });
       expectFailureAudit(s, 'approval_required');
       expect(s.tx.device.create).not.toHaveBeenCalled();
       expect(s.accessTokens.sign).not.toHaveBeenCalled();
@@ -630,7 +632,7 @@ describe('DevicesService.register', () => {
     });
 
     it('max_devices reached -> 409 MAX_DEVICES_REACHED with maxDevices', async () => {
-      // With today's two purposes this branch is only reachable when maxDevices <= activeCount = 0
+      // first_device: only reachable when maxDevices <= activeCount = 0
       // (first_device with a device -> approval_required; recovery skips the limit).
       const s = setup({ policy: { maxDevices: 0 }, activeCount: 0 });
       const error = await expectApiError(
@@ -640,6 +642,38 @@ describe('DevicesService.register', () => {
       );
       expect(error.details).toEqual({ maxDevices: 0 });
       expectFailureAudit(s, 'max_devices_reached');
+      expect(s.tx.device.create).not.toHaveBeenCalled();
+    });
+
+    it('approved_device purpose (Phase 4): registers next to the existing device, nothing revoked', async () => {
+      const s = setup({
+        ticket: { userId: USER_ID, nonce: NONCE, purpose: 'approved_device' },
+        policy: { maxDevices: 3 },
+        activeCount: 1,
+      });
+      await expect(s.service.register(baseInput(), ctx)).resolves.toBeDefined();
+      expect(s.tx.device.create).toHaveBeenCalledTimes(1);
+      expect(s.refreshTokens.revokeForDevice).not.toHaveBeenCalled();
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.DEVICE_REGISTERED,
+          metadata: expect.objectContaining({ purpose: 'approved_device' }),
+        }),
+      );
+    });
+
+    it('approved_device purpose at max_devices -> 409 MAX_DEVICES_REACHED (limit enforced at registration)', async () => {
+      const s = setup({
+        ticket: { userId: USER_ID, nonce: NONCE, purpose: 'approved_device' },
+        policy: { maxDevices: 2 },
+        activeCount: 2,
+      });
+      const error = await expectApiError(
+        s.service.register(baseInput(), ctx),
+        409,
+        ErrorCode.MAX_DEVICES_REACHED,
+      );
+      expect(error.details).toEqual({ maxDevices: 2 });
       expect(s.tx.device.create).not.toHaveBeenCalled();
     });
 
@@ -848,5 +882,75 @@ describe('DevicesService.list / revoke', () => {
       where: { id: 'dev-1', userId: 'other-user' },
     });
     expect(s.prisma.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('DevicesService.updatePushToken (Phase 4)', () => {
+  it('sets the token, moving it away from any other device row first; audits without the token', async () => {
+    const s = setup();
+    s.tx.device.updateMany.mockResolvedValue({ count: 1 });
+    await s.service.updatePushToken(
+      USER_ID,
+      NEW_DEVICE_ID,
+      { pushProvider: 'fcm', pushToken: 'fcm-token-123456' },
+      ctx,
+    );
+    expect(s.tx.device.findFirst).toHaveBeenCalledWith({
+      where: { id: NEW_DEVICE_ID, userId: USER_ID, status: 'active' },
+      select: { id: true },
+    });
+    expect(s.tx.device.updateMany).toHaveBeenCalledWith({
+      where: { pushToken: 'fcm-token-123456', id: { not: NEW_DEVICE_ID } },
+      data: { pushToken: null, pushProvider: null },
+    });
+    expect(s.tx.device.update).toHaveBeenCalledWith({
+      where: { id: NEW_DEVICE_ID },
+      data: { pushToken: 'fcm-token-123456', pushProvider: 'fcm' },
+    });
+    expect(s.audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: AuditEvent.DEVICE_PUSH_TOKEN_UPDATED,
+        metadata: {
+          provider: 'fcm',
+          cleared: false,
+          movedFromOtherDevice: true,
+        },
+      }),
+    );
+    expect(JSON.stringify(s.audit.record.mock.calls)).not.toContain(
+      'fcm-token-123456',
+    );
+  });
+
+  it('null/null clears the token without touching other rows', async () => {
+    const s = setup();
+    await s.service.updatePushToken(
+      USER_ID,
+      NEW_DEVICE_ID,
+      { pushProvider: null, pushToken: null },
+      ctx,
+    );
+    expect(s.tx.device.updateMany).not.toHaveBeenCalled();
+    expect(s.tx.device.update).toHaveBeenCalledWith({
+      where: { id: NEW_DEVICE_ID },
+      data: { pushToken: null, pushProvider: null },
+    });
+  });
+
+  it('device not active / not mine -> 404, nothing written', async () => {
+    const s = setup();
+    s.tx.device.findFirst.mockResolvedValue(null);
+    await expectApiError(
+      s.service.updatePushToken(
+        USER_ID,
+        NEW_DEVICE_ID,
+        { pushProvider: 'apns', pushToken: 'ab'.repeat(32) },
+        ctx,
+      ),
+      404,
+      ErrorCode.NOT_FOUND,
+    );
+    expect(s.tx.device.update).not.toHaveBeenCalled();
+    expect(s.audit.record).not.toHaveBeenCalled();
   });
 });

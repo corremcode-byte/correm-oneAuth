@@ -284,6 +284,22 @@ describe('PasswordService', () => {
       );
     });
 
+    it('falls back to PUBLIC_BASE_URL when APP_LINK_BASE_URL is empty (`APP_LINK_BASE_URL=` in .env)', async () => {
+      const s = makeService({ APP_LINK_BASE_URL: '' });
+      s.prisma.user.findUnique.mockResolvedValue(user());
+      s.service.requestReset('alice@example.com', ctx);
+      await vi.waitFor(() =>
+        expect(s.notifications.sendEmail).toHaveBeenCalled(),
+      );
+      expect(s.notifications.sendEmail).toHaveBeenCalledWith(
+        'alice@example.com',
+        'password_reset',
+        expect.objectContaining({
+          resetUrl: `https://api.example.com/reset-password#token=${TOKEN}`,
+        }),
+      );
+    });
+
     it('unknown email: same answer, nothing issued or sent (no enumeration)', async () => {
       const s = makeService();
       expect(s.service.requestReset('ghost@example.com', ctx)).toEqual({

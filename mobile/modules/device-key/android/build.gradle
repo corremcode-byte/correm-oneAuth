@@ -1,0 +1,23 @@
+// Same conventions as the SDK 58 packages (expo-local-authentication 58.0.3,
+// expo-secure-store 58.0.3): the `expo-module-gradle-plugin` applies Kotlin and
+// sets compileSdk / minSdk / JVM target from the app project.
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.correm.oneauth'
+version = '0.1.0'
+
+android {
+  namespace "com.correm.oneauth.devicekey"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+dependencies {
+  // Same version as expo-local-authentication 58.0.3. Brings androidx.fragment and androidx.core.
+  implementation "androidx.biometric:biometric:1.2.0-alpha04"
+}

@@ -10,8 +10,10 @@ import { REDIS_CLIENT } from '../redis/redis.module.js';
  * first_device - email OTP verified, user has no active device
  * recovery     - password + recovery code + email OTP verified: other devices
  *                are revoked when the new one registers (doc 4.8)
+ * approved_device - password verified + an existing device approved the new
+ *                one with number matching (doc 4.3 / B3, Phase 4)
  */
-export type TicketPurpose = 'first_device' | 'recovery';
+export type TicketPurpose = 'first_device' | 'recovery' | 'approved_device';
 
 export interface RegistrationTicket {
   userId: string;

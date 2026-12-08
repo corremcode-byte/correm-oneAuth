@@ -52,6 +52,10 @@ GoogleService-Info.plist
 service-account*.json
 *service-account*.json
 firebase-adminsdk*.json
+# Firebase console default name: <project>-firebase-adminsdk-<id>.json (Phase 4)
+*firebase-adminsdk*.json
+# Per-variant copies of the Android Firebase config (mobile/app.config.ts reads the path from env)
+google-services*.json
 credentials.json
 *.credentials.json
 

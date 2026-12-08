@@ -9,6 +9,7 @@ import { validateEnv } from '../src/config/env.schema.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { REDIS_CLIENT } from '../src/redis/redis.module.js';
+import { waitForRedisReady } from './support/e2e-helpers.js';
 import { E2E_RATE_LIMIT_MAX } from './support/test-env.js';
 
 const ALLOWED_ORIGIN = 'http://localhost:5710';
@@ -39,6 +40,9 @@ async function createApp(
   });
   configureApp(app, env);
   await app.init();
+  // Only the real client must be ready; overridden "unreachable" stores are
+  // expected to stay down.
+  if (!overrides.redis) await waitForRedisReady(app);
   return app;
 }
 

@@ -46,6 +46,7 @@ import {
   type VerifyOtpInput,
 } from './auth.schemas.js';
 import {
+  type ApprovalRequiredResponse,
   AuthService,
   type DeviceRegistrationResponse,
   type OtpRequiredResponse,
@@ -72,12 +73,12 @@ export class AuthController {
   @AuthRateLimit('login')
   @ApiOperation({
     summary:
-      'Email + password. First device -> email OTP; later devices -> approval (Phase 4, 501 for now)',
+      'Email + password. First device -> email OTP; later devices -> approval from an existing device (number matching)',
   })
   login(
     @Body(new ZodValidationPipe(loginSchema)) body: LoginInput,
     @Ctx() ctx: RequestContext,
-  ): Promise<OtpRequiredResponse> {
+  ): Promise<OtpRequiredResponse | ApprovalRequiredResponse> {
     return this.auth.login(body, ctx);
   }
 

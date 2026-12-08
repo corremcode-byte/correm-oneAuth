@@ -100,6 +100,17 @@ function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
   };
   const notifications = { sendEmail: vi.fn().mockResolvedValue(undefined) };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
+  const challenges = {
+    create: vi.fn().mockResolvedValue({
+      challenge: {
+        id: 'challenge-1',
+        number: '47',
+        expiresAt: Date.now() + 120_000,
+      },
+      pollToken: 'poll-token',
+      pushQueued: 1,
+    }),
+  };
   const service = new AuthService(
     prisma as never,
     hasher as never,
@@ -111,8 +122,10 @@ function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
     policies as never,
     notifications as never,
     audit as never,
+    challenges as never,
   );
   return {
+    challenges,
     service,
     prisma,
     hasher,
@@ -349,29 +362,81 @@ describe('AuthService', () => {
       );
     });
 
-    it('existing device -> 501 APPROVAL_NOT_AVAILABLE with the recovery fallback, no OTP', async () => {
+    it('existing device -> approval_required: device_registration challenge with number + token, no OTP', async () => {
       const s = makeService();
       s.prisma.user.findUnique.mockResolvedValue(activeUser());
       s.prisma.device.count.mockResolvedValue(1);
+      const result = await s.service.login(
+        { email: 'alice@example.com', password: PASSWORD },
+        ctx,
+      );
+      expect(result).toEqual({
+        status: 'approval_required',
+        challengeId: 'challenge-1',
+        challengeToken: 'poll-token',
+        number: '47',
+        expiresIn: expect.any(Number) as number,
+        expiresAt: expect.any(String) as string,
+        fallback: 'recovery_code',
+      });
+      expect(s.challenges.create).toHaveBeenCalledWith({
+        userId: 'user-1',
+        type: 'device_registration',
+        requestingApplication: 'oneauth-mobile',
+        ctx,
+        withPollToken: true,
+      });
+      expect(s.otp.create).not.toHaveBeenCalled();
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.LOGIN_APPROVAL_REQUIRED,
+          result: 'success',
+          targetId: 'challenge-1',
+          metadata: { activeDevices: 1, pushQueued: 1 },
+        }),
+      );
+    });
+
+    it('existing devices at max_devices -> 409 MAX_DEVICES_REACHED, no challenge', async () => {
+      const s = makeService({ maxDevices: 2 });
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      s.prisma.device.count.mockResolvedValue(2);
       const error = await caught(
         s.service.login(
           { email: 'alice@example.com', password: PASSWORD },
           ctx,
         ),
       );
-      expect(error.getStatus()).toBe(HttpStatus.NOT_IMPLEMENTED);
-      expect(error.code).toBe(ErrorCode.APPROVAL_NOT_AVAILABLE);
-      expect(error.details).toEqual({
-        nextStep: 'approval_required',
-        fallback: 'POST /auth/recovery/use',
-      });
-      expect(s.otp.create).not.toHaveBeenCalled();
+      expect(error.getStatus()).toBe(HttpStatus.CONFLICT);
+      expect(error.code).toBe(ErrorCode.MAX_DEVICES_REACHED);
+      expect(error.details).toEqual({ maxDevices: 2 });
+      expect(s.challenges.create).not.toHaveBeenCalled();
       expect(s.audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
           eventType: AuditEvent.LOGIN_APPROVAL_REQUIRED,
-          metadata: { activeDevices: 1 },
+          result: 'denied',
+          metadata: { activeDevices: 2, reason: 'max_devices_reached' },
         }),
       );
+    });
+
+    it('existing device + too many open challenges -> the challenge error passes through', async () => {
+      const s = makeService();
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      s.prisma.device.count.mockResolvedValue(1);
+      s.challenges.create.mockRejectedValue(
+        new ApiError(429, ErrorCode.TOO_MANY_PENDING_CHALLENGES, 'x'),
+      );
+      expect(
+        (
+          await caught(
+            s.service.login(
+              { email: 'alice@example.com', password: PASSWORD },
+              ctx,
+            ),
+          )
+        ).code,
+      ).toBe(ErrorCode.TOO_MANY_PENDING_CHALLENGES);
     });
 
     it('rehashes the password when the Argon2 parameters changed', async () => {
@@ -430,7 +495,9 @@ describe('AuthService', () => {
           ctx,
         ),
       ]);
-      expect(a.otpId).not.toBe(b.otpId);
+      expect((a as { otpId: string }).otpId).not.toBe(
+        (b as { otpId: string }).otpId,
+      );
     });
   });
 
@@ -698,7 +765,7 @@ describe('AuthService', () => {
       expect(s.tickets.issue).not.toHaveBeenCalled();
     });
 
-    it('login: a device was registered meanwhile -> 501 APPROVAL_NOT_AVAILABLE', async () => {
+    it('login: a device was registered meanwhile -> 409 APPROVAL_REQUIRED', async () => {
       const s = makeService();
       s.otp.verify.mockResolvedValue({
         purpose: 'login',
@@ -707,9 +774,9 @@ describe('AuthService', () => {
       });
       s.prisma.user.findUnique.mockResolvedValue(activeUser());
       s.prisma.device.count.mockResolvedValue(1);
-      expect((await caught(s.service.verifyOtp(input, ctx))).code).toBe(
-        ErrorCode.APPROVAL_NOT_AVAILABLE,
-      );
+      const error = await caught(s.service.verifyOtp(input, ctx));
+      expect(error.getStatus()).toBe(HttpStatus.CONFLICT);
+      expect(error.code).toBe(ErrorCode.APPROVAL_REQUIRED);
       expect(s.tickets.issue).not.toHaveBeenCalled();
     });
 
@@ -930,6 +997,7 @@ describe('AuthService', () => {
         policies as never,
         notifications as never,
         audit as never,
+        base.challenges as never,
       );
       const noIpCtx = { ...ctx, ip: null };
       const codes: string[] = [];

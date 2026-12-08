@@ -79,7 +79,7 @@ export class DeviceSignatureGuard implements CanActivate {
     const deviceId = uuidOrNull(header(req, SIGNATURE_HEADERS.deviceId));
     const timestamp = header(req, SIGNATURE_HEADERS.timestamp);
     const nonce = header(req, SIGNATURE_HEADERS.nonce);
-    const signature = header(req, SIGNATURE_HEADERS.signature);
+    const signature = this.signatureOf(req);
 
     if (!deviceId || !timestamp || !nonce || !signature)
       return this.reject(req, deviceId, 'missing_headers');
@@ -112,12 +112,8 @@ export class DeviceSignatureGuard implements CanActivate {
       return this.reject(req, deviceId, 'device_not_active');
     }
 
-    const message = signedRequestMessage(
-      req.method,
-      req.originalUrl,
-      timestamp,
-      nonce,
-    );
+    const message = this.messageOf(req, timestamp, nonce);
+    if (!message) return this.reject(req, deviceId, 'malformed_body');
     let publicKey;
     try {
       publicKey = publicKeyFromSpki(device.publicKey);
@@ -155,6 +151,23 @@ export class DeviceSignatureGuard implements CanActivate {
     }
     req.signedDevice = { id: device.id, userId: device.userId };
     return true;
+  }
+
+  /** Signature to verify: the X-OneAuth-Signature header by default. */
+  protected signatureOf(req: SignedRequest): string | null {
+    return header(req, SIGNATURE_HEADERS.signature);
+  }
+
+  /**
+   * Signed message: the generic request string by default. A subclass may
+   * bind the signature to the request body instead (null = malformed body).
+   */
+  protected messageOf(
+    req: SignedRequest,
+    timestamp: string,
+    nonce: string,
+  ): Buffer | null {
+    return signedRequestMessage(req.method, req.originalUrl, timestamp, nonce);
   }
 
   private async reject(

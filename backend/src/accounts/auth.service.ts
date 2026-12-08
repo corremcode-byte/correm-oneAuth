@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditEvent, type AuditEventType } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
+import { ChallengesService } from '../challenges/challenges.service.js';
 import { emailDomain } from '../common/email.js';
 import { ApiError, ErrorCode } from '../common/errors.js';
 import type { RequestContext } from '../common/request-context.js';
@@ -34,11 +35,30 @@ export interface DeviceRegistrationResponse extends IssuedTicket {
   status: 'device_registration_required';
 }
 
-function approvalNotAvailable(): ApiError {
+/**
+ * Doc 4.3 / B3: the account already has a phone, so that phone must approve
+ * this one. The NEW phone shows `number`; the existing phone types it.
+ * `challengeToken` is for GET /auth/challenge-status (header).
+ */
+export interface ApprovalRequiredResponse {
+  status: 'approval_required';
+  challengeId: string;
+  challengeToken: string;
+  number: string;
+  expiresIn: number;
+  expiresAt: string;
+  /** Lost the other phone: POST /auth/recovery/use. */
+  fallback: 'recovery_code';
+}
+
+/** Requesting application shown on the approving phone for a new phone. */
+export const NEW_DEVICE_APPLICATION = 'oneauth-mobile';
+
+function approvalRequired(): ApiError {
   return new ApiError(
-    HttpStatus.NOT_IMPLEMENTED,
-    ErrorCode.APPROVAL_NOT_AVAILABLE,
-    'This account already has a registered device. Approving a new device from it is not available yet.',
+    HttpStatus.CONFLICT,
+    ErrorCode.APPROVAL_REQUIRED,
+    'This account already has a registered device. Sign in again to approve this phone from it.',
     { nextStep: 'approval_required', fallback: 'POST /auth/recovery/use' },
   );
 }
@@ -61,6 +81,7 @@ export class AuthService {
     private readonly policies: PoliciesService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly challenges: ChallengesService,
   ) {}
 
   /**
@@ -144,7 +165,7 @@ export class AuthService {
   async login(
     input: LoginInput,
     ctx: RequestContext,
-  ): Promise<OtpRequiredResponse> {
+  ): Promise<OtpRequiredResponse | ApprovalRequiredResponse> {
     const user = await this.verifyPassword(
       input.email,
       input.password,
@@ -156,16 +177,54 @@ export class AuthService {
     });
 
     if (activeDevices > 0) {
-      // Doc 4.3: existing device must approve (Phase 4). Recovery code is the fallback.
+      // Doc 4.3: an existing device must approve. Recovery code is the fallback.
+      const policy = await this.policies.get();
+      if (activeDevices >= policy.maxDevices) {
+        await this.audit.record({
+          eventType: AuditEvent.LOGIN_APPROVAL_REQUIRED,
+          result: 'denied',
+          actorType: 'user',
+          actorId: user.id,
+          ctx,
+          metadata: { activeDevices, reason: 'max_devices_reached' },
+        });
+        throw new ApiError(
+          HttpStatus.CONFLICT,
+          ErrorCode.MAX_DEVICES_REACHED,
+          'The maximum number of devices is reached. Remove a device first.',
+          { maxDevices: policy.maxDevices },
+        );
+      }
+      const created = await this.challenges.create({
+        userId: user.id,
+        type: 'device_registration',
+        requestingApplication: NEW_DEVICE_APPLICATION,
+        ctx,
+        withPollToken: true,
+      });
       await this.audit.record({
         eventType: AuditEvent.LOGIN_APPROVAL_REQUIRED,
-        result: 'denied',
+        result: 'success',
         actorType: 'user',
         actorId: user.id,
+        targetType: 'challenge',
+        targetId: created.challenge.id,
         ctx,
-        metadata: { activeDevices },
+        metadata: { activeDevices, pushQueued: created.pushQueued },
       });
-      throw approvalNotAvailable();
+      const now = Date.now();
+      return {
+        status: 'approval_required',
+        challengeId: created.challenge.id,
+        challengeToken: created.pollToken as string,
+        number: created.challenge.number,
+        expiresIn: Math.max(
+          0,
+          Math.ceil((created.challenge.expiresAt - now) / 1000),
+        ),
+        expiresAt: new Date(created.challenge.expiresAt).toISOString(),
+        fallback: 'recovery_code',
+      };
     }
 
     const otp = await this.otp.create('login', user.email, { userId: user.id });
@@ -333,7 +392,7 @@ export class AuthService {
         const activeDevices = await this.prisma.device.count({
           where: { userId, status: 'active' },
         });
-        if (activeDevices > 0) throw approvalNotAvailable();
+        if (activeDevices > 0) throw approvalRequired();
       }
       if (!user.emailVerifiedAt) {
         // The email OTP proves the inbox.

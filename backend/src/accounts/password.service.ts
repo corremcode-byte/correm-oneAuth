@@ -24,6 +24,19 @@ export function actionLink(base: string, path: string, token: string): string {
   return `${base.replace(/\/+$/, '')}${path}#token=${encodeURIComponent(token)}`;
 }
 
+/**
+ * Base URL for email links: APP_LINK_BASE_URL, or PUBLIC_BASE_URL when it is
+ * unset OR empty. An empty `APP_LINK_BASE_URL=` in .env is not part of the
+ * validated config, so ConfigService.get falls back to process.env and
+ * returns '' (which `??` would keep, producing relative links).
+ */
+export function linkBaseFrom(config: ConfigService<Env, true>): string {
+  const appBase = config.get('APP_LINK_BASE_URL', { infer: true });
+  return appBase && appBase.trim() !== ''
+    ? appBase
+    : config.get('PUBLIC_BASE_URL', { infer: true });
+}
+
 /** Password change, forgot/reset and invite acceptance (B1). */
 @Injectable()
 export class PasswordService {
@@ -42,9 +55,7 @@ export class PasswordService {
     private readonly audit: AuditService,
     config: ConfigService<Env, true>,
   ) {
-    this.linkBase =
-      config.get('APP_LINK_BASE_URL', { infer: true }) ??
-      config.get('PUBLIC_BASE_URL', { infer: true });
+    this.linkBase = linkBaseFrom(config);
     this.resetTtlMinutes = config.get('PASSWORD_RESET_TTL_MINUTES', {
       infer: true,
     });

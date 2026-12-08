@@ -24,6 +24,10 @@ describe('DEFAULT_POLICIES', () => {
         maxLockSeconds: 900,
         ipMaxFailedAttempts: 20,
         ipWindowSeconds: 900,
+        approvalMaxDenials: 3,
+        approvalDenialWindowSeconds: 900,
+        approvalLockSeconds: 900,
+        notMeLockSeconds: 1_800,
       },
       sessionPolicy: {
         refreshIdleDays: 30,
@@ -75,6 +79,9 @@ describe('lockoutPolicySchema / sessionPolicySchema', () => {
     [{ maxLockSeconds: 59 }],
     [{ ipMaxFailedAttempts: 4 }],
     [{ ipWindowSeconds: 86_401 }],
+    [{ approvalMaxDenials: 1 }],
+    [{ approvalLockSeconds: 30 }],
+    [{ notMeLockSeconds: 86_401 }],
   ])('lockout rejects out-of-range %j', (value) => {
     expect(lockoutPolicySchema.safeParse(value).success).toBe(false);
   });

@@ -178,11 +178,33 @@ export const envSchema = z
     EMAIL_SMTP_USER: z.string().optional(),
     EMAIL_SMTP_PASSWORD: z.string().optional(),
 
-    // ---- Push: FCM (Android) - optional until Phase 4 ----
+    // ---- Push approvals / challenges (doc 4.6, 9.x MFA fatigue) ----
+    CHALLENGE_TTL_SECONDS: z.coerce.number().int().min(30).max(600).default(120),
+    CHALLENGE_MAX_OPEN: z.coerce.number().int().min(1).max(10).default(3),
+    CHALLENGE_MAX_NUMBER_ATTEMPTS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10)
+      .default(3),
+    CHALLENGE_CREATE_LIMIT_PER_15_MIN: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .default(10),
+    PUSH_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
+    PUSH_RETRY_BASE_DELAY_MS: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(60_000)
+      .default(2_000),
+    // ---- Push: FCM (Android) - optional (pull-only approvals without it) ----
     FCM_PROJECT_ID: z.string().optional(),
     FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
 
-    // ---- Push: APNs (iOS) - optional until Phase 4 ----
+    // ---- Push: APNs (iOS) - optional ----
     APNS_KEY_ID: z.string().optional(),
     APNS_TEAM_ID: z.string().optional(),
     APNS_KEY_PATH: z.string().optional(),

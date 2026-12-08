@@ -42,3 +42,15 @@ export type RegisterDeviceInput = z.output<typeof registerDeviceSchema>;
 export const deviceIdParamSchema = z
   .object({ id: z.uuid('must be a UUID') })
   .strict();
+
+/** PATCH /devices/me/push-token: set (provider + token) or clear (null). */
+export const pushTokenSchema = z.union([
+  z
+    .object({
+      pushProvider: z.enum(['fcm', 'apns']),
+      pushToken: z.string().min(10).max(4096),
+    })
+    .strict(),
+  z.object({ pushProvider: z.null(), pushToken: z.null() }).strict(),
+]);
+export type PushTokenInput = z.output<typeof pushTokenSchema>;
