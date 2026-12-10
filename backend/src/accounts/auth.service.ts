@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { AuditEvent, type AuditEventType } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ChallengesService } from '../challenges/challenges.service.js';
@@ -7,6 +7,7 @@ import { ApiError, ErrorCode } from '../common/errors.js';
 import type { RequestContext } from '../common/request-context.js';
 import { CredentialsService } from '../credentials/credentials.service.js';
 import { PasswordHasher } from '../credentials/password-hasher.service.js';
+import { RiskService } from '../risk/risk.service.js';
 import {
   type IssuedTicket,
   RegistrationTicketService,
@@ -15,6 +16,7 @@ import type { User } from '../generated/prisma/client.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PoliciesService } from '../policies/policies.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AssistedRecoveryService } from '../recovery/assisted-recovery.service.js';
 import { RecoveryCodesService } from '../recovery/recovery-codes.service.js';
 import type {
   LoginInput,
@@ -82,6 +84,10 @@ export class AuthService {
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
     private readonly challenges: ChallengesService,
+    /** Phase 5: assisted-recovery tickets (optional so older wiring keeps working). */
+    @Optional() private readonly assisted?: AssistedRecoveryService,
+    /** Phase 7: risk / abuse rules (optional: unit tests and the worker omit it). */
+    @Optional() private readonly risk?: RiskService,
   ) {}
 
   /**
@@ -98,6 +104,7 @@ export class AuthService {
     resetFailuresOnSuccess = true,
   ): Promise<User> {
     await this.lockout.assertIpAllowed(ctx);
+    await this.risk?.assertLoginAllowed(ctx, email);
     const user = await this.prisma.user.findUnique({ where: { email } });
 
     if (!user) {
@@ -105,6 +112,7 @@ export class AuthService {
       await this.hasher.verifyDummy(password);
       await this.lockout.recordShadowFailure(email);
       await this.lockout.recordIpFailure(ctx);
+      await this.risk?.recordLoginFailure(ctx, email, null);
       await this.audit.record({
         eventType: failureEvent,
         result: 'failure',
@@ -122,6 +130,7 @@ export class AuthService {
     if (!ok) {
       await this.lockout.recordAccountFailure(user, ctx);
       await this.lockout.recordIpFailure(ctx);
+      await this.risk?.recordLoginFailure(ctx, email, user.id);
       await this.audit.record({
         eventType: failureEvent,
         result: 'failure',
@@ -152,6 +161,7 @@ export class AuthService {
     }
 
     if (resetFailuresOnSuccess) await this.lockout.recordAccountSuccess(user);
+    await this.risk?.recordSignIn(user.id, ctx, 'login');
     if (this.hasher.needsRehash(user.passwordHash as string)) {
       await this.prisma.user.update({
         where: { id: user.id },
@@ -162,6 +172,24 @@ export class AuthService {
   }
 
   /** POST /auth/login */
+  /**
+   * Phase 6: password step of the web admin sign-in. Same checks, lockout,
+   * rate limits and generic errors as the app login; the caller then requires
+   * the superadmin role and a phone approval.
+   */
+  async verifyAdminPassword(
+    email: string,
+    password: string,
+    ctx: RequestContext,
+  ): Promise<User> {
+    return this.verifyPassword(
+      email,
+      password,
+      ctx,
+      AuditEvent.ADMIN_LOGIN_FAILURE,
+    );
+  }
+
   async login(
     input: LoginInput,
     ctx: RequestContext,
@@ -334,9 +362,12 @@ export class AuthService {
       });
       throw ApiError.otpInvalid();
     }
+    // Phase 6: a web admin fallback code is only valid on /admin/auth/fallback/verify.
+    if (verified.purpose === 'admin_login') throw ApiError.otpInvalid();
 
     let userId: string;
     let purpose: 'first_device' | 'recovery' = 'first_device';
+    let recoveryMethod: 'assisted' | undefined;
     if (verified.purpose === 'register') {
       const { name, passwordHash } = verified.payload as {
         name: string | null;
@@ -373,7 +404,23 @@ export class AuthService {
       const user = await this.prisma.user.findUnique({ where: { id: userId } });
       if (!user || user.status !== 'active') throw ApiError.otpInvalid();
 
-      if (verified.purpose === 'recovery') {
+      if (
+        verified.purpose === 'recovery' &&
+        typeof verified.payload.recoveryRequestId === 'string'
+      ) {
+        // Phase 5: approved assisted-recovery ticket, single use.
+        if (
+          !this.assisted ||
+          !(await this.assisted.consumeTicket(
+            verified.payload.recoveryRequestId,
+            userId,
+            ctx,
+          ))
+        )
+          throw ApiError.otpInvalid();
+        purpose = 'recovery';
+        recoveryMethod = 'assisted';
+      } else if (verified.purpose === 'recovery') {
         if (
           !(await this.recoveryCodes.consume(
             String(verified.payload.recoveryCodeId),
@@ -421,7 +468,9 @@ export class AuthService {
         metadata: { factor: 'password+email_otp' },
       });
     }
-    const ticket = await this.tickets.issue(userId, purpose);
+    const ticket = recoveryMethod
+      ? await this.tickets.issue(userId, purpose, { recoveryMethod })
+      : await this.tickets.issue(userId, purpose);
     return { status: 'device_registration_required', ...ticket };
   }
 
@@ -466,11 +515,25 @@ export class AuthService {
       AuditEvent.RECOVERY_FAILED,
       false,
     );
-    const recoveryCodeId = await this.recoveryCodes.findUnused(
-      user.id,
-      input.recoveryCode,
-    );
-    if (!recoveryCodeId) {
+    const usesTicket = input.recoveryTicket !== undefined;
+    let otpPayload: Record<string, string> | null = null;
+    if (usesTicket) {
+      const recoveryRequestId = this.assisted
+        ? await this.assisted.findApprovedByTicket(
+            user.id,
+            input.recoveryTicket ?? '',
+          )
+        : null;
+      if (recoveryRequestId)
+        otpPayload = { userId: user.id, recoveryRequestId };
+    } else {
+      const recoveryCodeId = await this.recoveryCodes.findUnused(
+        user.id,
+        input.recoveryCode ?? '',
+      );
+      if (recoveryCodeId) otpPayload = { userId: user.id, recoveryCodeId };
+    }
+    if (!otpPayload) {
       await this.lockout.recordAccountFailure(user, ctx);
       await this.lockout.recordIpFailure(ctx);
       await this.audit.record({
@@ -479,15 +542,14 @@ export class AuthService {
         actorType: 'user',
         actorId: user.id,
         ctx,
-        metadata: { reason: 'wrong_recovery_code' },
+        metadata: {
+          reason: usesTicket ? 'wrong_recovery_ticket' : 'wrong_recovery_code',
+        },
       });
       throw ApiError.invalidCredentials();
     }
     await this.lockout.recordAccountSuccess(user);
-    const otp = await this.otp.create('recovery', user.email, {
-      userId: user.id,
-      recoveryCodeId,
-    });
+    const otp = await this.otp.create('recovery', user.email, otpPayload);
     await this.notifications.sendEmail(user.email, 'otp', {
       code: otp.code as string,
       expiresInMinutes: Math.ceil(otp.expiresIn / 60),

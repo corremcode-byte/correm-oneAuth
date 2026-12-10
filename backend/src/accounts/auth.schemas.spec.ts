@@ -254,6 +254,42 @@ describe('auth request schemas', () => {
       });
     });
 
+    it('Phase 5: accepts a recovery ticket instead of a code (trimmed)', () => {
+      expect(
+        recoveryUseSchema.parse({
+          email: 'a@b.co',
+          password: 'pw',
+          recoveryTicket: ' ABCDE-FGHJK-MNPQR-STVWX ',
+        }),
+      ).toEqual({
+        email: 'a@b.co',
+        password: 'pw',
+        recoveryTicket: 'ABCDE-FGHJK-MNPQR-STVWX',
+      });
+    });
+
+    it('Phase 5: exactly one of recoveryCode / recoveryTicket', () => {
+      expect(
+        recoveryUseSchema.safeParse({ email: 'a@b.co', password: 'pw' })
+          .success,
+      ).toBe(false);
+      expect(
+        recoveryUseSchema.safeParse({
+          email: 'a@b.co',
+          password: 'pw',
+          recoveryCode: 'ABCDE-FGHJK',
+          recoveryTicket: 'ABCDE-FGHJK-MNPQR-STVWX',
+        }).success,
+      ).toBe(false);
+      expect(
+        recoveryUseSchema.safeParse({
+          email: 'a@b.co',
+          password: 'pw',
+          recoveryTicket: 'TOO-SHORT',
+        }).success,
+      ).toBe(false);
+    });
+
     it('rejects codes outside 10..20 chars', () => {
       expect(
         recoveryUseSchema.safeParse({

@@ -14,6 +14,7 @@ import { AccessTokenGuard } from '../common/auth/access-token.guard.js';
 import { Authenticated } from '../common/auth/roles.guard.js';
 import { ApiError } from '../common/errors.js';
 import { Ctx, type RequestContext } from '../common/request-context.js';
+import { AttestationGateGuard } from '../devices/attestation-gate.guard.js';
 import { DeviceSignatureGuard } from '../devices/device-signature.guard.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthRateLimit } from '../rate-limit/auth-rate-limit.interceptor.js';
@@ -67,7 +68,7 @@ export class MeController {
 
   @Post('recovery-codes')
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @UseGuards(AccessTokenGuard, DeviceSignatureGuard, AttestationGateGuard)
   @AuthRateLimit('recoveryCodes')
   @ApiOperation({
     summary:

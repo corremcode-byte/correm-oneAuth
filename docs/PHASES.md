@@ -10,11 +10,582 @@ Source of truth: [Correm_OneAuth_Technical_Research.md](Correm_OneAuth_Technical
 | 2 | Mobile App Foundation | **Built + tested with mocks — real-device checks pending** (see below) |
 | 3 | Authenticator Core (TOTP/HOTP) | **Built + tested with mocks / web preview — phone checks pending; Block 0 (key split) waiting for a backend decision** (see below) |
 | 4 | Push Approval | **Built + tested (backend e2e on real PostgreSQL + Redis, mobile with mocks / web preview) — real FCM send + phone UAT pending** (see below) |
-| 5 | Backup, Recovery, Device Management | Not started |
-| 6 | Web Admin + Superadmin | Not started |
-| 7 | Security Hardening | Not started |
+| 5 | Backup, Recovery, Device Management | **Built + tested (backend e2e on real PostgreSQL + Redis, mobile with mocks / contract / web preview) — phone UAT pending** (see below, and [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md)) |
+| 6 | Web Admin + Superadmin | **Built + tested** (backend unit + e2e on real PostgreSQL + Redis, frontend component tests, Playwright against the **real** backend with a software-key phone + axe). Real-phone admin approval is still pending. See below and [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md). |
+| 7 | Security Hardening (+ Stitch mobile UI) | **Built + tested** (backend unit + e2e on real PostgreSQL + Redis, mobile jest / contract / web-preview Playwright, Stitch screenshots). Real Play Integrity / App Attest / pinning on devices pending. See below and [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md) §7. |
+| Final | Final phase: remaining features, APK prep, deploy guide, end-to-end verification | **Built + verified on the dev machine** (system E2E with software phones 12/12 on the real API + worker + mail sink; admin Playwright on the real backend 12/12). Phone, APK and HTTPS-host checks pending. See below and [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md) §0 (priority order). |
 | 8 | Testing and Store Release | Not started |
 | 9 | Future: Correm app integration | Future |
+
+---
+
+## Final phase — features, APK prep, deploy guide, end-to-end verification (2026-12-10)
+
+Scope lock: **Android app + backend + web admin console**. No desktop builds. Nothing was built or tested for iOS; the existing iOS code stays as it is. The web preview is for UI testing only.
+
+### Phase 7 decisions (approved by the user on 2026-12-10)
+
+1. Device integrity is judged by the server only; no root / jailbreak check in the app.
+2. In enforce mode Android needs Play Integrity **and** key attestation to pass.
+3. Pinning ships OFF by default.
+4. The Codes screen is never blocked (local data).
+5. When the mode moves from monitor to enforce, devices already stored as `failed` are refused by the server on sensitive actions, approval answers included.
+6. The 7 expo-doctor patch/minor upgrades were done.
+7. Backend `effect` advisory: override pinned after a compatibility check.
+8. The fork's lockfile integrity fields and the ±50 ms e2e timing change are accepted.
+
+### Built — backend + admin console
+
+- **Enforce vs. already-failed devices** (`backend/src/devices/attestation-gate.guard.ts`):
+  - **Refused** with 403 `ATTESTATION_FAILED` + audit `device.integrity_blocked`: approval answers (`POST /challenges/:id/response`), all `/backups*`, `POST /me/recovery-codes`, and removing *another* device.
+  - **Still allowed:** refresh, `/me`, push token, rename, removing this device, cancelling a recovery request.
+- **App Attest assertion (iOS, server side only):**
+  - optional header `X-OneAuth-App-Assertion`, verified in `device-signature.guard.ts` when the device has a stored App Attest key;
+  - counter checked with compare-and-set;
+  - failure → 401 + audit `device.app_assertion_failed`.
+  - The iOS app does not send it yet (no iOS work in scope); documented in SECURITY-REVIEW, no dead client code.
+- **Android attestation revocation status list** (`backend/src/attestation/attestation-status-list.ts`):
+  - every certificate of the chain is checked by serial;
+  - cached per Cache-Control (default 1 h, cap 24 h), stale copy kept up to 7 days;
+  - monitor fails open (`revocation_unchecked`), enforce fails closed (`revocation_unavailable`);
+  - env `ATTESTATION_STATUS_URL` (or `off`).
+  - Checked live against Google's real list.
+- **riskPolicy editor** in the admin console ("Risk & abuse rules", 13 fields, backend limits): confirmation + phone re-approval, audited with before/after.
+- **Readable audit labels** for the Phase 7 / final events.
+- **`effect` override** `3.22.6` (backend).
+- **Fix:** the dashboard risk / token-reuse alert cards failed WCAG contrast (`text-error` on `bg-error-container/40`). They now use `text-on-error-container`. Found by axe in the real-backend Playwright run, after the system E2E had created real risk alerts.
+
+### Built — mobile (Android)
+
+- **Clipboard:**
+  - the clear deadline is re-checked when the app returns to the foreground;
+  - it clears only if the clipboard still holds the copied code.
+- **Small Stitch items:**
+  - "Offline - codes still work" pill;
+  - HOTP "Counter-based · #14";
+  - approval time "Just now" / "N min ago";
+  - lock screen "Use PIN" (device credential) after a failed biometric attempt.
+- **Expo patch/minor upgrades:** expo 58.1.2, react-native 0.88.2, expo-router 58.0.35, react-native-screens 4.31.0, expo-secure-store 58.0.4, expo-status-bar 58.0.6. `npm ls` clean, expo-doctor 20/20.
+- **APK prep:**
+  - `eas.json` preview profile → `apk`;
+  - `app.config.ts` takes the API URL, package and `google-services.json` path from env;
+  - release builds (`preview` / `production`) refuse a non-HTTPS API URL, so there is no cleartext in any release APK;
+  - `mobile/.env.example` comments.
+
+### Built — docs and dev tooling
+
+- **Docs:**
+  - [APK-BUILD.md](APK-BUILD.md) (Hinglish): Expo account, EAS build, signing-key backup, Firebase, backend URL options LAN / Cloudflare Tunnel / VPS, first-run checklist.
+  - [DEPLOY.md](DEPLOY.md): Ubuntu VPS with Node 24, PostgreSQL 16, Valkey, Nginx + Let's Encrypt, systemd (API + worker), env permissions, backups + restore drill, logrotate, ufw, domains, production env checklist, Cloudflare Tunnel.
+- **Mail sink** `scripts/dev-mail-sink.mjs`: a Mailpit replacement without Docker. It listens on 127.0.0.1 only, writes `.eml` files, and prints counts only.
+- **System end-to-end test** `mobile/test/system/system.e2e.test.ts`:
+  - opt-in with `SYSTEM_E2E=1`;
+  - drives the real API + worker like the phone app and the admin console;
+  - reads OTPs from the mail sink only (never Redis or the queue);
+  - helper `test/system/nodeFetch.ts`, because jest-expo replaces the global `fetch`.
+  - How to run: [RUN-LOCALLY.md](RUN-LOCALLY.md) §7.
+
+### Tested (2026-12-10, Windows dev machine, PostgreSQL 16 :5442 + Memurai :6389, no phone)
+
+| Check | Result |
+|---|---|
+| backend tsc / eslint | exit 0 / exit 0 |
+| backend unit (Vitest) | 90 files, **1690 / 1690** |
+| backend e2e (real PostgreSQL + Redis protocol) | 10 files, **200 / 200** (new `final-phase.e2e-spec.ts`) |
+| **system E2E** (API :4711 + worker + mail sink, software phones; two runs in a row) | **12 / 12** both runs: health → admin sign-in (dev:approve) → invite + accept → phone A OTP + key registration → TOTP → B approved by A → deny → backup A / restore B → assisted recovery (re-auth, ticket, new phone E) → "This wasn't me" → policy change with re-auth + restore, audit CSV, sessions, admin logout → user logout |
+| frontend tsc / eslint / unit | exit 0 / exit 0 / 10 files **92 / 92** |
+| frontend Playwright, backend mocked | **3 / 3** |
+| frontend Playwright, **real backend** + axe | **12 / 12** (incl. the new risk-rules test) |
+| mobile tsc / eslint | exit 0 / exit 0 |
+| mobile jest (`--maxWorkers=2`, after the Expo upgrades) | 36 suites, **827 passed**, 12 skipped (the opt-in system E2E file, run separately above), 0 failed |
+| mobile Stitch screenshots (`STITCH_SCREENSHOTS=1`, dark + light) | **8 / 8**, 38 screenshots refreshed in `docs/stitch-compare-mobile/` |
+| mobile Playwright web preview (after a fresh `web:export`) | **14 / 14** (8 Stitch screenshot tests skipped by default; run separately with `STITCH_SCREENSHOTS=1`, see below) |
+| expo-doctor | **20 / 20** |
+| prebuild dry run (`expo config --type introspect`, `EXPO_PUBLIC_APP_ENV=production`) | exit 0: package `com.correm.oneauth`, `allowBackup=false`, no `usesCleartextTraffic`, no `updates`; iOS ATS arbitrary loads off, local networking off |
+| secrets:scan | 587 files, **0 findings** |
+| lockfile:check | backend 702 / frontend 357 / mobile 1499, **0 problems** |
+| npm audit `--omit=dev` | backend 0, frontend 0, mobile 24 moderate (tooling + `css-what` in react-native-svg, not reachable; see SECURITY-REVIEW) |
+| revocation list live | Google list reachable (1850 entries, max-age 86400); backend parser: listed serial → revoked, unknown → ok |
+
+### PENDING
+
+- **Device:** everything in [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md) §0, in priority order.
+- **User action:**
+  - SMTP password change;
+  - HTTPS host (tunnel or VPS);
+  - Expo account + first APK;
+  - Firebase.
+
+### Decisions (open)
+
+1. Recovery-request **cancel** from a failed device stays allowed in enforce mode, because cancelling only protects the user. To block it, change one line in `assisted-recovery.controller.ts`.
+2. Release APKs require HTTPS (no cleartext). LAN-only testing uses the development profile or a Cloudflare quick tunnel.
+3. Remaining Stitch items (list in `stitch-compare-mobile/README.md`, items 1–13 and 15): which ones to build, if any.
+4. Mobile `css-what` / jest tooling advisories: wait for Expo SDK / Jest updates (npm only offers downgrades).
+
+---
+
+## Phase 7 — Security Hardening + Stitch mobile UI (2026-12-09)
+
+Scope: research doc 9.x / 12 (Phase 7) and the Stitch mobile designs (kept outside the repo). Review tables: [SECURITY-REVIEW.md](SECURITY-REVIEW.md) (ASVS L2 + MASVS). Stitch screen map, mismatch list and screenshots: `docs/stitch-compare-mobile/` (local only, git-ignored).
+
+### Built — mobile UI (Part A, UI layer only)
+
+- **Theme**: Stitch tokens added to `mobile/src/ui/theme.ts`. Old names kept as aliases.
+  - Dark obsidian hero theme and a warm light theme, slate-indigo accent.
+  - Radius 12/14/20/24.
+  - Inter + Source Code Pro, bundled per weight and loaded while the splash is up.
+- **Components**: React Native, not the Stitch HTML.
+  - `components.tsx` restyled: Button with optional icon, TextField with focus ring, InfoBox `tone`, EmptyState `icon`.
+  - New `kit.tsx`: Card, Badge, ListRow, IconButton, Fab, Sheet, Dialog, Skeleton, OtpBoxes, SearchField, ScreenHeader, StatusHero.
+  - `otpComponents.tsx`: CountdownRing + ProgressRing, Toast.
+  - Icons: `lucide-react-native`.
+- **Codes hero screen**:
+  - Code cards with tabular Source Code Pro digits.
+  - Smooth countdown ring: one shared `Animated.Value` per period (`src/otp/ringClock.ts`), driven by the existing single ticker, one native-driver linear animation per period, transforms only, re-synced on foreground.
+  - Last 5 s in red (card border, digits, ring, seconds).
+  - Pulse on a new code; with "reduce motion" the ring jumps per second and there is no pulse.
+  - Copy toast and haptics on copy / next HOTP code.
+  - Search bar, Add FAB, skeleton loading, empty state with icon.
+- **Other screens**:
+  - Tab bar with icons, a "Codes" label and an approvals badge.
+  - Welcome hero.
+  - Sign-in / OTP headers; OTP uses 6 boxes with one real input, so autofill and paste still work.
+  - Recovery codes as a numbered grid.
+  - Approvals: list cards, and a detail screen with a details card, 2-digit boxes and Deny / Approve side by side.
+  - Settings as grouped list rows with a backup badge.
+  - Devices as cards with a "This phone" badge.
+  - Lock screen, and status screens using StatusHero.
+- **Unchanged**: every testID and accessibility label. Business logic, stores, API, crypto and device key are unchanged.
+
+### Built — backend (Part B)
+
+- **Attestation framework** (`backend/src/attestation/`), mode off / monitor / enforce from the policy:
+  - Play Integrity verdict verification, with `requestHash` bound to the nonce.
+  - Apple App Attest: CBOR, certificate chain to the Apple root, nonce, `keyId`, RP ID / AAGUID, counter; assertion verifier ready.
+  - Android key attestation chain: pinned Google roots (including the 2026 ECDSA root), challenge = nonce, StrongBox / TEE level, root of trust, app id.
+  - Fixtures through a test PKI.
+- **Migration** `20261210100000_phase7_risk_attestation`, additive: `security_policies.risk_policy`, `devices.app_attest_public_key`, `devices.app_attest_counter`.
+- **Risk rules** (`backend/src/risk/`), thresholds in `riskPolicy`; each rule writes to the audit log and alerts admins:
+  - Credential stuffing → 30 min lock.
+  - Many denied approvals, many new devices, impossible travel (IP prefix, no GeoIP) → alert.
+  - Refresh-token reuse → superadmin email.
+- **Force update**: a global guard returns 426 `APP_UPDATE_REQUIRED` on every request that has the mobile platform header.
+- **`GET /app/config`** (public): `minAppVersion`, `attestation.mode`, and `certificatePinning` (`enforce` kill-switch + pins; env `CERT_PINNING_ENFORCE`, `CERT_PINNING_SPKI_SHA256`).
+- **Headers**:
+  - API: `default-src 'none'` CSP, HSTS, `no-referrer`, `no-store`.
+  - Recovery cancel page: its own CSP.
+  - Admin console: build-time `<meta>` CSP.
+  - Cookie reviewed.
+- **Scripts**:
+  - `npm run secrets:scan`: secret scanning.
+  - `npm run lockfile:check`: lockfile integrity check, `resolved` + `integrity` on every package.
+  - `npm audit` summary.
+
+### Built — mobile hardening (Part B)
+
+- **Integrity evidence at registration** (`src/security/integrity.ts`, `integrityMessages.ts`, with vectors shared with the backend):
+  - Android: Play Integrity token + Keystore attestation chain of the device key (challenge = nonce).
+  - iOS: App Attest object + key id.
+  - Best effort: on failure the evidence is simply missing.
+- **Integrity signals** (`src/stores/integrityStore.ts`, `src/ui/IntegrityBanner.tsx`):
+  - monitor + failed → warning banner;
+  - enforce + failed → approvals, backup and recovery-request routes blocked;
+  - `ATTESTATION_FAILED` → a clear message.
+- **Certificate pinning** (`src/security/pinning.ts`):
+  - Build flag, ≥ 2 SPKI pins (current + backup), default off.
+  - Installed before the first request.
+  - Remote kill-switch and rotation pins only from `/app/config` read over the pinned channel.
+  - Fails closed if pinning was requested but cannot be installed.
+- **Startup** (`src/services/networkSecurity.ts`): pins → `/app/config` → kill-switch, proactive force update, attestation mode. The existing global 426 handling is unchanged.
+- **Platform**:
+  - iOS ATS explicit (`NSAllowsArbitraryLoads=false`; local networking only outside production).
+  - App Attest entitlement (`APP_ATTEST_ENV`).
+  - iOS app-switcher blur for the whole app.
+  - Android release: no cleartext, `allowBackup=false`, minSdk 24 / targetSdk 36.
+  - No OTA (`expo-updates` absent).
+  - Verified with `expo config --type introspect`.
+- **Exact versions**: `@expo/app-integrity` 58.0.2 (not marked alpha in v58), `react-native-ssl-public-key-pinning` 1.2.6.
+
+### Tested (2026-12-09, Windows dev machine; PostgreSQL 16 on 5442 + Memurai on 6389, no phone)
+
+| Check | Result |
+|---|---|
+| backend `tsc --noEmit` / `eslint --max-warnings=0` | exit 0 / exit 0 |
+| backend unit (Vitest) | 86 files, **1659 / 1659** |
+| backend e2e (real PostgreSQL + Redis protocol) | 9 files, **194 / 194** (includes `phase7.e2e-spec.ts`) |
+| `npm run secrets:scan` | 619 text files scanned, **0 findings** |
+| `npm run lockfile:check` | backend 702 / frontend 357 / mobile 1498 packages, **0 problems** |
+| `npm run scripts:test` | 8 / 8 |
+| frontend tsc / eslint / unit | exit 0 / exit 0 / 8 files **83 / 83**; mocked Playwright 3/3 (CSP: 0 violations in Chromium) |
+| mobile `tsc` / `eslint --max-warnings=0` | exit 0 / exit 0 |
+| mobile jest (unit, component, contract vs. regenerated OpenAPI snapshot, 62 paths) | 35 suites, **810 / 810** |
+| mobile Playwright web preview (incl. Stitch screenshot spec, dark + light) | **22 / 22**; 38 screenshots in `docs/stitch-compare-mobile/` |
+| `expo-doctor` | 19 / 20 checks; 1 fails: patch/minor updates available for 7 existing Expo packages (not upgraded, decision 8) |
+| prebuild dry run (`expo config --type introspect`, production env) | Android `allowBackup=false`, no cleartext; iOS ATS arbitrary loads off, local networking off, App Attest + time-sensitive entitlements; no `updates` |
+
+### PENDING (device)
+
+Listed in [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md) §7:
+- real Play Integrity, key attestation and App Attest;
+- pinning on a device (MITM, kill-switch, rotation);
+- Stitch-vs-app comparison on a phone;
+- FLAG_SECURE / app-switcher;
+- force update on a device.
+
+### Decisions (approved 2026-12-10, see the final phase)
+
+1. Integrity is judged by the server only: no client-side root heuristics.
+2. In enforce mode, Android needs Play Integrity **and** key attestation to pass; without the Play Integrity configuration every Android registration is blocked.
+3. Pinning ships off; the kill-switch is honoured only over the pinned channel; a pinning build that cannot pin fails closed.
+4. The codes screen is never blocked by integrity, because it is the user's own local data. Approvals, backup and recovery requests are blocked in enforce mode.
+5. Approvals on a failed phone: blocked in the UI in enforce mode. Does the server also refuse signed answers from a `failed` device? The admin should confirm the policy.
+6. The 19 Stitch elements we did not build (list in `stitch-compare-mobile/README.md`).
+7. Backend dependency `effect` (3 high, Prisma CLI chain): wait for upstream, or add an `overrides` entry. Mobile: 22 moderate in build/test tooling.
+8. expo-doctor reports patch/minor updates for 7 existing Expo packages. They were not upgraded (out of scope).
+9. The backend lockfile was missing `resolved`/`integrity` fields (npm bug); they were filled in, with no version changes. A Phase 6 e2e timing assertion was loosened to ±50 ms.
+
+### Known gaps
+
+- No `riskPolicy` editor in the admin console (the API supports it).
+- The App Attest assertion endpoint is not wired in.
+- The Android attestation revocation list (CRL) is not checked.
+- The clipboard clear timer cannot run while the app is suspended.
+- No obfuscation / RASP (accepted).
+
+---
+
+## Phase 6 — Web Admin + Superadmin (2026-12-09)
+
+Scope: backend admin authentication + admin API, and the React superadmin console (`frontend/`). Research doc 3.15, 4.6, 4.10, 4.11, 5.3 (W1), 8.2 (`admin_sessions`), 9.9, 12 (Phase 6).
+
+Design: the Stitch designs (kept outside the repo). The screen mapping, the screenshots and the list of Stitch features the backend does not support are in `docs/stitch-compare/` (local only, git-ignored). How to run the console and sign in step by step: [docs/RUN-LOCALLY.md](RUN-LOCALLY.md).
+
+### Built — backend
+
+- **Migration `20261209100000_phase6_admin_sessions`** creates the `admin_sessions` table.
+  - Doc fields: `id`, `session_hash` (SHA-256 of the cookie value, unique), `user_id`, `approved_by_device_id`, `ip`, `user_agent`, `idle_expires_at`, `absolute_expires_at`, `revoked_at`, `created_at`.
+  - Added: `auth_method` (push | recovery_code), `last_seen_at`, `reauthenticated_at`, `revoke_reason`.
+  - Additive only: the SQL-only objects of `schema_v1` are untouched.
+- **Sign-in (doc 4.6 / 9.9)**:
+  - `POST /admin/auth/login` checks email + password with the same lockout, rate limits and generic errors as the app.
+    - Superadmin only; a normal user gets the same answer as a wrong password.
+    - It creates a `login_admin` challenge (Phase 4 service) and returns `challengeId`, a `challengeToken` poll secret, the `number` (shown only in the browser), `expiresIn` and `fallback: recovery_code`.
+  - `GET /admin/auth/challenge-status/:id`, with header `X-OneAuth-Challenge-Token`:
+    - on approval it creates the session **once** and sets the cookie;
+    - a second poll answers `completed`;
+    - other answers: `pending` (with the number), `denied` (also for not-me), `expired`, `failed`.
+  - `DELETE` on the same path cancels the request.
+- **Cookie** `__Host-oneauth_admin`: Secure, HttpOnly, SameSite=Lax, Path=/, no Domain, no Max-Age.
+  - Idle 15 min and absolute 12 h, from `session_policy.adminIdleMinutes` (5–15) and `adminAbsoluteHours` (1–12): policies can only shorten them.
+  - The session is server-side; the idle expiry slides at most every 15 s.
+  - `ADMIN_COOKIE_SECURE=false` (dev on a non-localhost host only, refused in production) switches to `oneauth_admin` without Secure.
+  - Browsers accept Secure cookies on `http://localhost`, so local dev works with the default.
+- **Fallback instead of TOTP**: recovery code (single use) + email OTP.
+  - `POST /admin/auth/challenge-status/:id/fallback` takes the recovery code; a wrong code counts toward the lockout. It then emails an `admin_login` OTP.
+  - `.../fallback/verify` signs in. The OTP is bound to the challenge and to the browser's poll token. The recovery code is consumed only at this step.
+  - An `admin_login` OTP is refused on the app's `/auth/verify-otp`.
+- **CSRF + Origin**: every POST / PUT / PATCH / DELETE needs:
+  - an `Origin` that is in `CORS_ORIGINS` (a missing Origin is refused), and
+  - `X-CSRF-Token` = HMAC(COOKIE_SECRETS, session id). Rotation-aware, so the token can be fetched again after a page reload from `GET /admin/me`.
+  - Login, fallback and cancel also check the Origin (no login CSRF).
+  - Rejections are audited (`admin.csrf.rejected`).
+- **Re-approval (doc 9.9)**:
+  - `POST /admin/auth/reauth` creates a `generic` challenge from "oneauth-admin", bound to the session.
+  - `GET /admin/auth/reauth/:id` marks the session `reauthenticated_at` once the phone approves.
+  - It is required within `ADMIN_REAUTH_SECONDS` (default 300) for: disable user, `PUT /admin/policies`, recovery approve / reject, device revoke and force sign-out. Otherwise the answer is `403 REAUTH_REQUIRED`.
+- **Admin endpoints now accept the session cookie only.** Bearer tokens, including a superadmin's, get 401 (doc 4.11).
+  - Migrated: users, invite, status, audit, recovery requests and admin devices.
+  - Disabling a user also ends their admin sessions.
+- **New endpoints**:
+  - `GET /admin/me`;
+  - `GET /admin/auth/session` (peek, does not extend the idle time);
+  - `POST /admin/auth/keepalive` and `POST /admin/auth/logout`;
+  - `GET /admin/stats`: users by status, active / attested devices, approvals / denials / failed logins today, a 30-day series, pending recovery, alerts (token reuse, not-me, pending recovery);
+  - `GET/PUT /admin/policies`: strict validation, an audit row with the changed groups before / after;
+  - `GET /admin/users/:id`: phone sessions, admin sessions, recovery codes left;
+  - `POST /admin/users/:id/force-signout`;
+  - `GET /admin/devices`: global, with filters and pagination;
+  - `GET /admin/sessions` and `POST /admin/sessions/:id/revoke`;
+  - `GET /admin/audit/event-types`;
+  - `GET /admin/audit/export.csv`: streamed, same filters, capped at `ADMIN_AUDIT_EXPORT_MAX_ROWS`, formula-injection safe, audited.
+- **New filters**: the audit list takes `userId` (actor or target), `deviceId` and `ip`, and returns actor / target emails; the recovery list takes `userId`.
+- **Audit**: login (failure / approval requested / success), fallback, logout, session expired / revoked, re-approval, CSRF rejected, force sign-out, policy updated, audit exported. New error codes: `ADMIN_SESSION_EXPIRED`, `CSRF_INVALID`, `ORIGIN_NOT_ALLOWED`, `REAUTH_REQUIRED`.
+- **Rate limits**:
+  - `adminLogin`: 10/min per IP, 5/min per IP + account, 20/hour per account;
+  - challenge status: 90/min;
+  - fallback: 5/min;
+  - re-approval: 10 per 5 min per user;
+  - CSV export: 5 per 5 min.
+- **Dev helper `npm run dev:approve`** (scripts/dev-approve.ts, logic + tests in `src/dev-tools`): a software P-256 key plays the superadmin's phone over the real HTTP API (`enroll`, `list`, `approve [--number NN | --auto | --deny | --not-me]`, `remove`).
+  - It refuses anything but `NODE_ENV=development`.
+  - Its state file `backend/.dev-device.json` is git-ignored.
+- **Mobile** (additive): a `generic` request is titled "Confirm an admin action?" on the phone.
+- **OpenAPI snapshot** for the mobile contract test regenerated: 61 paths, additions only.
+
+### Built — frontend (`frontend/`)
+
+- **Design system** extracted from Stitch:
+  - tokens in `src/theme/tokens.css` (light + dark CSS variables) and the `@theme` block in `src/index.css`;
+  - typography in Inter + JetBrains Mono (self-hosted);
+  - Lucide icons (no CDN).
+- **Reusable components**: Button (double-submit safe), fields, Switch, Badge, Card / StatCard, states (empty / error / skeleton / notice), DataTable + Load more, Modal / ConfirmDialog (focus trap), Toast, Tabs.
+- **App shell** as in Stitch:
+  - 240 px sidebar, with a drawer below 1024 px and a pending-recovery badge;
+  - 64 px top bar with the theme toggle and a profile menu;
+  - API health shown in the sidebar footer.
+- **Route guard and session handling** (`RequireAuth`, `AuthProvider`, `SessionWatcher`):
+  - the CSRF token is kept in memory only;
+  - a 401 leads to `/login?reason=expired&next=…`;
+  - idle warning with "Stay signed in" (keepalive), and a notice before the 12-hour limit.
+- **Re-approval** (`ReauthProvider`): the "Confirm on your phone" dialog with the number and a countdown, polling every 2 s.
+  - It runs before the action unless an approval is still valid, and again on `403 REAUTH_REQUIRED`.
+  - Cancel or deny means the action is not sent.
+- **Screens**: Login (all steps), Dashboard, Users + detail, Devices, Recovery, Audit, Policies, Admin sessions, Settings, 404 / 403, and `/status` (API health). The list is in `frontend/README.md`.
+
+### Tested
+
+Run on 2026-12-09 on this machine (PostgreSQL 16 :5442, Memurai :6389, API :4710 from `dist/`, dev DB).
+
+| # | Check | Result |
+|---|---|---|
+| 1 | backend `tsc --noEmit` | PASS: 0 errors |
+| 2 | backend `eslint` | PASS: 0 problems |
+| 3 | backend unit (Vitest) | PASS: 77 files, **1538/1538** (Phase 5: 1418) |
+| 4 | backend e2e (Supertest, real PostgreSQL + Redis) | PASS: 8 files, **184/184** (Phase 5: 152). New `admin-console.e2e-spec.ts` (31 tests). Phase 1 / 5 admin tests migrated to the session cookie. |
+| 5 | frontend `typecheck` + `lint` | PASS: 0 errors, 0 warnings |
+| 6 | frontend unit / component (Vitest + Testing Library) | PASS: 7 files, **78/78**. Coverage: statements 82.8 %, branches 74.0 %, functions 83.3 %, lines 86.1 %. |
+| 7 | frontend Playwright with the backend mocked (`/status`) | PASS: **3/3** |
+| 8 | frontend Playwright against the **real backend**, phone = `dev:approve` software key, axe WCAG 2.1 A/AA on 9 screens | PASS: **11/11**, no serious or critical axe findings |
+| 9 | frontend production build | PASS: JS 389 kB (117.6 kB gzip), CSS 50.8 kB (15.9 kB gzip), 1.39 MB on disk in total (fonts 0.96 MB in 65 files; the browser loads only the unicode ranges it needs) |
+| 10 | mobile typecheck / lint / Jest after the `generic` title change (+ contract test with the new 61-path OpenAPI snapshot) | typecheck 0, lint 0. Jest `--maxWorkers=2`: 737/738. The one failure is the known first-render timeout under machine load in `accountsScreens.test.tsx` (the API and Vite were running); the same file alone passes **43/43**. No Phase 6 code is involved. |
+| 11 | Real phone approving an admin sign-in | **PENDING (device)**, see LIVE-TEST-TODO section 6 |
+
+What the new backend e2e file covers:
+
+- full sign-in with cookie attributes (`__Host-`, HttpOnly, Secure, SameSite=Lax, no Domain / Max-Age); the DB stores only the hash; the session is created once;
+- the phone never sees the number;
+- a non-superadmin gets the same answer as a wrong password;
+- Origin needed for login;
+- validation;
+- no-phone → 409;
+- wrong / foreign poll token → 404;
+- deny, expired, wrong number 3x → failed, cancel;
+- lockout / rate limit → 429;
+- recovery-code fallback (wrong code, OTP, single use);
+- CSRF missing / wrong → 403 and audited; Origin foreign / missing → 403;
+- no or garbage cookie and bearer → 401;
+- idle and absolute expiry → 401, revoked and audited;
+- sliding vs peek;
+- logout (cookie cleared, a second logout → 401);
+- concurrent sessions + revoke; own revoke → 400;
+- demoted admin → 401;
+- re-approval required, expired after 5 min, bound to its session, denial;
+- stats; policy validation + audit + restore;
+- user detail + recovery filter;
+- force sign-out (needs re-approval; refresh dies, sessions end);
+- disabling a superadmin ends their sessions;
+- devices list filters;
+- audit filters + emails;
+- CSV (headers, formula injection neutralised, audited);
+- every admin action audited.
+
+The frontend component tests cover, per screen, UAT style:
+
+- loading, empty, error + retry;
+- validation;
+- 403 permission message;
+- expired session → login;
+- double click → one request;
+- confirmation dialogs (cancel sends nothing);
+- re-approval approved / denied / cancelled;
+- server `REAUTH_REQUIRED` → retry;
+- the idle warning (keepalive, then sign-out);
+- theme persistence;
+- CSV download.
+
+Fixed while testing:
+
+- `useCountdown` showed 02:02 for a moment. It is now capped at the server's `expiresIn`.
+- Form labels clashed with field labels on the recovery-code step.
+- The e2e "Deny" test run three times locked the dev superadmin. That is correct behaviour (3 denials → 15 min lock), so the real-backend e2e setup now resets that lock and the admin-login counters in the **dev** store only.
+- A stale Vite lock file pointed to a PID that now belongs to another user's process. Only our lock file was removed; the other process was not touched.
+
+### PENDING
+
+- **Real phone:** admin sign-in and re-approval approved on a real phone; the fallback email in a real inbox.
+- **Production setup:** HTTPS domains with production cookie / CSP; other browsers (Safari: Secure cookie on localhost not verified); a screen-reader pass.
+- The full list with how to test and the expected results is in [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md), section 6.
+
+### Decisions
+
+1. **TOTP fallback skipped (as you asked).** The admin fallback is a single-use recovery code + email OTP. The backend has no admin TOTP secret yet. Adding real TOTP for admins (enrolment, encrypted secret, verify) would be a separate decision.
+2. **CSRF is session-bound**: an HMAC of the session id with `COOKIE_SECRETS`, rather than a double-submit cookie. The console and API are on different origins (5710 / 4710, later admin. / auth.), so JavaScript could not read a double-submit cookie. The token can be fetched again after a reload and survives secret rotation.
+3. **Admin session timeouts are editable but capped** (idle 5–15 min, absolute 1–12 h) in `session_policy`. Stitch showed one "Admin session timeout (hrs)" field; the doc's AAL3 limits stay the maximum.
+4. **Re-approval uses a `generic` challenge** ("Confirm an admin action?" on the phone). One approval covers 5 minutes of sensitive actions in that session (`ADMIN_REAUTH_SECONDS`).
+5. **Force sign-out** revokes the user's app refresh tokens and admin sessions. Their phones stay registered but must sign in again. Signing yourself out everywhere keeps the current console session.
+6. **Icons and fonts are self-hosted** (Lucide, @fontsource) instead of the Stitch CDN Material Symbols / Google Fonts, for CSP and no third parties.
+7. **Stitch features without backend support were not built.** They are listed in `docs/stitch-compare/README.md` (local only): global search, roles beyond user / superadmin, bulk actions, trends, Reset MFA, GeoIP location, helpdesk ticket ids, admin password change, the Lock-account button, etc. Please decide which ones to add.
+8. **The real-backend Playwright suite changes dev data** (invites `e2e.*@example.com` users and a recovery request; policy changes are restored) and resets the dev-only lock / rate-limit counters of the seed superadmin before each run.
+
+### Known gaps
+
+- No CSP header of its own for the console yet (it is static files; the hosting layer sets it in Phase 7). The backend sends Helmet headers.
+- No Docker-based run of the real-backend Playwright suite (this machine runs native PostgreSQL + Memurai).
+
+---
+
+## Phase 5 — Backup, Recovery, Device Management (2026-12-08)
+
+Scope: backend + mobile (additive); admin screens come in Phase 6 (admin API only, bearer + superadmin role). Research doc 3.17, 3.18, 4.7, 4.8, 4.9, 8.2, 9.8, 9.12. Phone UAT: [mobile/UAT-PHASE5.md](../mobile/UAT-PHASE5.md). Everything still needing a phone / real service: [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md). Mobile details: [mobile/README.md](../mobile/README.md#backup-recovery-and-devices-phase-5).
+
+### Built — backend
+
+- **Encrypted backups** (`src/backups`, table `backups`, migration `20261208100000_phase5_backup_recovery`; SQL-only objects of `schema_v1` untouched). The server stores only ciphertext + wrapped key + KDF parameters and validates their **shape**:
+  - format version 1, `AES-256-GCM`;
+  - KDF allow-list: Argon2id 19–256 MiB, t 2–10, p 1–4, or scrypt 2^15–2^20 (r 8–16), salt 16–64 bytes;
+  - wrapped key exactly 60 bytes;
+  - strict base64.
+- **Backup endpoints**:
+  - `PUT /backups`: device-signed; optimistic concurrency with `baseVersion` (409 `BACKUP_VERSION_CONFLICT` + `latestVersion`); 413 `BACKUP_TOO_LARGE`; the route body limit follows `BACKUP_MAX_BYTES`; keeps the newest `BACKUP_KEEP_VERSIONS` (5) and prunes the rest.
+  - `GET /backups`: bearer only, metadata only (never ciphertext).
+  - `GET /backups/latest` and `GET /backups/:version`: device-signed, rate limited 10/h per device + 30/day per user.
+  - `POST /backups/:version/restored`: audit.
+  - `DELETE /backups`: device-signed; deletes every version and sends an email.
+  - Every upload, download, restore, delete and prune is audited.
+- **Devices**:
+  - `PATCH /devices/:id` rename: signed, 1–64 characters, no control characters.
+  - The device list has `isCurrent` and `revokeReason`.
+  - A revoked device gets **`401 DEVICE_REVOKED` with `details.wipe`** on any call (bearer or signed refresh). The phone wipes itself.
+  - Admin: `GET /admin/users/:id/devices` and `POST /admin/devices/:id/revoke` (idempotent, audited, emails the user).
+- **Recovery codes**: `GET /me/recovery-codes/status` returns `{remaining, total, low}`. Using a recovery code revokes all other devices (they wipe on their next call) and emails "recovery completed".
+- **Superadmin-assisted recovery** (`src/recovery`):
+  - `POST /auth/recovery/request`: anonymous; same 202 for any email; rate limited per IP + per account. It emails the user (with a **cancel link**) and every active superadmin.
+  - Admin list / approve / reject. Approval is allowed only after `recoveryPolicy.assistedDelayHours` (24 h; 409 `RECOVERY_DELAY_NOT_ELAPSED`). Approving emails a **one-time recovery ticket** (48 h, stored hashed).
+  - `POST /auth/recovery/use` with `recoveryTicket` → OTP → new device; all old devices are revoked.
+  - User-side cancel:
+    - `GET /me/recovery-requests` and `POST /me/recovery-requests/:id/cancel` (signed);
+    - the email link opens a **backend HTML page** (`GET/POST /auth/recovery/cancel`; the page works under the Helmet CSP with an external same-origin script; the token travels in the URL fragment / form body, never in a logged URL).
+  - Undecided requests expire after 7 days (maintenance job).
+  - Policy `recoveryPolicy` lives in `security_policies`. Audit `recovery.*`. 8 new email templates.
+- **Postgres session time zone fix**: `PrismaService` + seed connect with `options: '-c TimeZone=UTC'` (`PG_SESSION_OPTIONS`). `@prisma/adapter-pg` mis-read `timestamptz` on a non-UTC server (this dev PostgreSQL runs in Asia/Calcutta → 5.5 h shift; found by the expiry e2e tests). There is a regression e2e test. Rows written earlier in the dev DB may be shifted (dev data only).
+- `npm run openapi:snapshot`: tsc build + `SwaggerModule` → `mobile/test/contract/openapi.snapshot.json` (42 paths). `.openapi-build/` is git-ignored.
+- New env: `BACKUP_MAX_BYTES` (262144) and `BACKUP_KEEP_VERSIONS` (5), in `env.schema.ts` and `.env.example`.
+
+### Built — mobile
+
+- **Backup crypto** (`src/backup/format.ts`):
+  - a random backup key (BK) encrypts the vault document (AES-256-GCM);
+  - BK is wrapped with Argon2id(passphrase NFKC, m=19 MiB, t=2, p=1) via `@noble/hashes` (async + progress; scrypt accepted on restore);
+  - KDF allow-list (mirrors the backend);
+  - `benchmarkKdf`;
+  - format version 1 checks (`unsupported_format` vs `corrupt`).
+  - The passphrase is never stored or sent.
+- **`BackupService`**:
+  - turn on / change passphrase (same BK, new salt) / turn off (signed DELETE, then the local key is deleted);
+  - auto-backup debounced 5 s on content changes only, single flight;
+  - offline queue with retry after 30 s / 2 min / 10 min and when back online;
+  - conflict state with overwrite;
+  - restore: prepare (download + unwrap + preview), then complete (merge / replace / discard an unreadable vault); `markRestored`; adopts the BK and continues from the newest server version.
+  - BK + state live in SecureStore and are wiped on sign-out.
+- **`VaultService`**: `exportBackup`, `inspectBackup`, `restoreBackup` (merge dedups by secret or issuer + name, HOTP counter only forward), `contentRevision`.
+- **Screens**:
+  - backup status + versions;
+  - turn on / change passphrase: big warning, confirm, strength meter, "I understand", KDF progress;
+  - restore: wrong passphrase, preview, merge / replace confirm, damaged vault;
+  - recovery codes status: remaining, low, none, regenerate;
+  - recovery requests: cancel;
+  - assisted recovery (ask an administrator);
+  - recovery ticket mode;
+  - devices: rename, *This phone* badge, key protection / app check;
+  - sign-out choices (keep / erase accounts);
+  - "This phone was removed" + wipe;
+  - Accounts "Restore from backup" when the vault is damaged.
+- **Web preview demo account** (browser only): an in-browser fake backend, so the signed-in Phase 5 screens can be clicked with the real vault + backup crypto. It refuses to start on Android / iOS.
+- Android `allowBackup="false"` verified in the generated manifest.
+
+### Tested
+
+Run on 2026-12-08 on the Windows dev machine, with PostgreSQL 16 on port 5442 and Memurai on port 6389. No Docker, no phone.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | backend `tsc --noEmit` | PASS: 0 errors |
+| 2 | backend `eslint` | PASS: 0 problems |
+| 3 | backend unit tests (Vitest) | PASS: 70 files, **1418/1418** (Phase 4: 1260) |
+| 4 | backend e2e tests (Supertest, real PostgreSQL + Redis protocol) | PASS: 7 files, **152/152** (Phase 4: 112). New file `backups-recovery.e2e-spec.ts` has 38 tests (see the list below the table). |
+| 5 | mobile `npm run typecheck` | PASS: 0 errors |
+| 6 | mobile `npm run lint` | PASS: 0 errors, 0 warnings |
+| 7 | mobile Jest (`--coverage --maxWorkers=2`) | PASS: 29 suites, **738/738** (Phase 4: 598). Coverage: statements 91.21 %, branches 85.11 %, functions 86.73 %, lines 92.54 %. |
+| 8 | Crypto cross-platform vectors (part of #7) | PASS. Checked against node:crypto: Argon2id and scrypt byte for byte, AES-GCM key wrap and backup document both ways, NFKC passphrases, the KDF allow-list, a format from the future. A backup sealed with node:crypto restores in the app and gives the RFC 6238 code 287082 at T=59 s. |
+| 9 | Contract test over real HTTP (part of #7) | PASS. Uses the backend's own schemas: `uploadBackupSchema`, `renameDeviceSchema`, `recoveryRequestSchema`, `recoveryUseSchema` (ticket). Signed backup and device routes are checked like `DeviceSignatureGuard`. Every route the app called exists in a fresh OpenAPI snapshot (42 paths). |
+| 10 | Playwright web preview (Chromium) | PASS: **14/14**. The 8 earlier tests plus 6 new Phase 5 tests (see the list below the table). |
+| 11 | `npx expo-doctor` | PASS: 20/20 |
+| 12 | `npx expo prebuild --no-install --platform android` | PASS. The generated manifest has `android:allowBackup="false"` plus the SecureStore backup / data-extraction rules. `android/` is git-ignored; `local.properties` was restored afterwards. |
+| 13 | Real phone: KDF speed, biometric prompts, wipe-on-reconnect, Google backup exclusion | **PENDING (device)**. See UAT-PHASE5 and LIVE-TEST-TODO. |
+
+What the new backend e2e file covers:
+
+- the clock regression (adapter time zone);
+- backups: round trip, 404 when empty, 409 conflict and concurrent uploads, pruning to 5, 413 and the body limit, malformed bodies, permissions, cross-user 404, 429 on download, restored audit, DELETE;
+- recovery codes: status, and a used code revoking the old device (it then gets `DEVICE_REVOKED`);
+- assisted recovery: the generic 202 answer, validation, duplicates, IP rate limit, the full flow with a ticket, reject, admin permissions, expiry, the HTML cancel page, in-app cancel;
+- devices: list fields, rename, deleting your own device (`DEVICE_REVOKED`), admin revoke (idempotent) and its permissions.
+
+The 6 new Playwright tests use the demo account (in-browser fake backend):
+
+- devices: badge, rename with validation, remove;
+- recovery codes: low warning, regenerate, codes shown once;
+- recovery requests: cancel;
+- backup: weak passphrase refused, turn on with the real Argon2id in the browser, wrong passphrase, merge restore, turn off;
+- assisted recovery request (backend mocked with `page.route`);
+- recovery-ticket mode, ending on the OTP screen.
+
+The mobile unit and screen tests cover these UAT cases:
+
+- happy paths;
+- validation: passphrase rule, confirm, checkbox, device name, ticket format, reason length;
+- empty states: no versions, no requests;
+- loading states;
+- permission / biometric cancel: blocked upload, regenerate, back up now;
+- expired session;
+- double taps: back up now, assisted request;
+- network failure / 5xx / 429 with retry;
+- conflict;
+- damaged vault;
+- leaving restore forgets the key;
+- the passphrase is never stored or sent.
+
+Fixed while testing:
+
+- **Postgres session time zone** (see Built — backend).
+- **Duplicate screens on web.** "Done" after turning on backup, restore and "Back to sign in" used `router.replace`, so the same screen ended up twice in the stack: Playwright found two `backup-on` elements, and Back led to a copy. They now use `router.dismissTo`. The backup screen also reloads its versions list when the backup state changes.
+- **Jest under load.** A full run with coverage on all cores timed out the first render of 4 screen suites (155 s each on this machine). The same suites alone pass 172/172; the full run with `--maxWorkers=2` passes 738/738.
+- The first Playwright run also timed out 2 demo tests, because backend tests were running at the same time. The rerun with nothing else running passed.
+
+### PENDING (device) — phones / real services
+
+- [mobile/UAT-PHASE5.md](../mobile/UAT-PHASE5.md) on two phones: real Argon2id speed on a mid-range phone, auto-backup with real biometric prompts, restore on a second phone, wipe of a removed phone, emails in a real inbox, Android Google-backup exclusion, iOS.
+- The full list with how to test and expected results: [LIVE-TEST-TODO.md](LIVE-TEST-TODO.md).
+
+### Decisions
+
+1. **APPROVED (you): backup upload is a signed `PUT`**, and the email cancel link opens a **backend HTML page**.
+2. **Passphrase rule**: at least 14 characters and strength score ≥ 3 (0–4 estimate: length, character variety, repeats / sequences, service words, the user's name / email). The doc only says "strong"; the exact threshold is my choice.
+3. **KDF**: Argon2id m=19 MiB, t=2, p=1 (OWASP minimum). Under Jest one run takes ~5 s; the real phone time is **PENDING (device)**. If it is > 3 s on a mid-range phone, a lower memory needs a decision: 19 MiB is the floor of the allow-list on the server and the app (format change).
+4. **Backup state is wiped on sign-out** (with the session). After signing in again: restore, or turn backup on again.
+5. **`GET /backups` is bearer only** (metadata, no ciphertext), like the Phase 4 GETs. Downloads stay device-signed.
+6. **Admin recovery / device endpoints are bearer + superadmin role** until the Phase 6 admin login (with its push approval) exists.
+7. **Recovery alerts use email + the in-app list**, not push (the user's phone is usually the lost one).
+8. **Web preview demo account**: there is no hardware key on the web, so the signed-in screens run against an in-browser fake backend (never on phones; no real account).
+9. **PostgreSQL session TimeZone=UTC** (bug fix, see above).
+
+### Known gaps
+
+- No admin web UI for recovery requests / device revoke (Phase 6; the admin API exists).
+- No real-phone verification of KDF speed, biometric prompt count, wipe-on-reconnect or Google backup exclusion.
+- The conflict screen offers restore or overwrite. There is no automatic three-way merge.
+- `npm run format:check` (mobile) still reports older Phase 2/3 files (unchanged); the new Phase 5 files are Prettier-formatted.
 
 ---
 
@@ -28,7 +599,7 @@ Scope: backend + mobile (additive); the web admin UI comes in Phase 6 (only the 
   - Storage: hash `challenge:{userId}:<id>` (TTL = 2 min + 5 min result retention) and an open-set zset. Atomic Lua scripts handle create (max 3 open), respond (expired / answered / number mismatch with an attempts counter / failed / ok, single use) and finish.
   - Fields: id (random UUID), userId, type (`login_admin` | `device_registration` | `generic`), requestingApplication (default `oneauth-admin`), a 2-digit number, context (IP, best-effort location, user agent → "Chrome on Windows" / "OneAuth app on Android (model)"), status, attempts.
 - **Endpoints**:
-  - `GET /challenges/pending` and `GET /challenges/:id`: bearer + device-signed. They never return the number.
+  - `GET /challenges/pending` and `GET /challenges/:id`: **bearer-only** (access token; revoked device / disabled user → 401), rate limited 60/min per device (device id from the token). No device signature, so loading costs no biometric prompt. They never return the number.
   - `POST /challenges/:id/response` `{decision approve|deny|not_me, number?, signature}`. **One body signature** over `ONEAUTH-CHALLENGE-V1\nid\ndecision\nnumber\ntimestamp\nnonce`. The headers carry device id, timestamp and nonce (nonce single use). `ChallengeResponseSignatureGuard` checks it and the service checks it again.
   - `GET` / `DELETE /auth/challenge-status`: the new phone polls or cancels with the `X-OneAuth-Challenge-Token` header (never in a URL).
   - `PATCH /devices/me/push-token`: set, move or clear the token, device-signed.
@@ -139,14 +710,12 @@ Fixed while testing:
 - Appetize: FCM needs Google Play services on the virtual device. The LAN backend also needs a public tunnel.
 - APK: built only after the app is complete (your instruction).
 
-### Decisions taken (please confirm)
+### Decisions (1–4 approved by you)
 
-1. **Biometric prompts**:
-   - `GET /challenges/pending` and `GET /challenges/:id` are device-signed as you specified. With a per-use biometric key, every list load costs one prompt, so the app never polls them in the background. An approval from a push tap therefore costs 2 prompts (load + answer).
-   - Proposal: make the two GETs bearer-only (doc 4.6 only says "authenticated"). The answer stays signed. That makes it 1 prompt.
-2. **The response uses one body signature instead of the X-OneAuth-Signature header**, so an answer costs one prompt instead of two. It is the same message format family and verified twice on the server. This deviates from the "every signed route uses the header" convention.
-3. `requestingApplication` for a new phone is `oneauth-mobile` ("OneAuth app on a new phone").
-4. **Location is best effort**: "Local network" for private IPs, otherwise "Unknown location". There is no GeoIP database yet; MaxMind or another provider would be a separate decision.
+1. **APPROVED — the two GETs are bearer-only.** `GET /challenges/pending` and `GET /challenges/:id` need only the access token (doc 4.6 says "authenticated"). `POST /challenges/:id/response` stays device-signed + biometric. An approval from a push tap now costs **1 prompt** (the answer); loading the list costs none.
+2. **APPROVED — the response keeps one body signature** instead of the X-OneAuth-Signature header, so an answer costs one prompt instead of two. It is the same message format family and verified twice on the server. This deviates from the "every signed route uses the header" convention.
+3. **KEPT AS IS** — `requestingApplication` for a new phone is `oneauth-mobile` ("OneAuth app on a new phone").
+4. **KEPT AS IS** — **Location is best effort**: "Local network" for private IPs, otherwise "Unknown location". There is no GeoIP database yet; MaxMind or another provider would be a separate decision.
 5. FCM `INVALID_ARGUMENT` / `SENDER_ID_MISMATCH` do **not** delete the token. They fail the job without retry and are audited. Only `UNREGISTERED` / 404 deletes it.
 6. `Retry-After` from FCM / APNs is parsed but the retry timing is BullMQ's exponential backoff (2 s, 4 s, 8 s), which fits within the 2-minute life.
 7. **Admin disable / device revoke** makes open challenges unanswerable: the signature is rejected and they expire. They are not explicitly cancelled.

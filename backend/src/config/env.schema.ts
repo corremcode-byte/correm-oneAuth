@@ -59,6 +59,14 @@ const base64Key = (bytes: number, exact: boolean) =>
     `must be base64 that decodes to ${exact ? 'exactly' : 'at least'} ${bytes} bytes`,
   );
 
+/** base64 (standard alphabet) of exactly 32 bytes. */
+export function isSpkiPin(value: string): boolean {
+  return (
+    /^[A-Za-z0-9+/]{43}=$/.test(value) &&
+    Buffer.from(value, 'base64').length === 32
+  );
+}
+
 const commaList = z.string().transform((value) =>
   value
     .split(',')
@@ -159,6 +167,31 @@ export const envSchema = z
       .max(240)
       .default(30),
 
+    // ---- Encrypted backups (Phase 5, doc 4.7 / 9.8) ----
+    /** Max ciphertext size of one backup in bytes (the JSON body limit follows it). */
+    BACKUP_MAX_BYTES: z.coerce
+      .number()
+      .int()
+      .min(4_096)
+      .max(8_388_608)
+      .default(262_144),
+    /** Versions kept per user (doc 4.7: "keep last N versions, e.g. 5"). */
+    BACKUP_KEEP_VERSIONS: z.coerce.number().int().min(1).max(50).default(5),
+
+    // ---- Web admin sessions (Phase 6, doc 9.9) ----
+    // false only for plain-http development on a non-localhost host: the cookie
+    // is then sent without Secure and without the __Host- prefix.
+    ADMIN_COOKIE_SECURE: booleanString.default(true),
+    // Sensitive admin actions need a fresh push re-approval within this time.
+    ADMIN_REAUTH_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+    // Upper bound on rows in one audit CSV export.
+    ADMIN_AUDIT_EXPORT_MAX_ROWS: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(100_000)
+      .default(50_000),
+
     // ---- Seed only (npm run seed): first superadmin. Never logged. ----
     SEED_SUPERADMIN_EMAIL: z.email('must be a valid email').optional(),
     SEED_SUPERADMIN_PASSWORD: z.string().optional(),
@@ -179,7 +212,12 @@ export const envSchema = z
     EMAIL_SMTP_PASSWORD: z.string().optional(),
 
     // ---- Push approvals / challenges (doc 4.6, 9.x MFA fatigue) ----
-    CHALLENGE_TTL_SECONDS: z.coerce.number().int().min(30).max(600).default(120),
+    CHALLENGE_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(30)
+      .max(600)
+      .default(120),
     CHALLENGE_MAX_OPEN: z.coerce.number().int().min(1).max(10).default(3),
     CHALLENGE_MAX_NUMBER_ATTEMPTS: z.coerce
       .number()
@@ -217,6 +255,23 @@ export const envSchema = z
     APP_ATTEST_TEAM_ID: z.string().optional(),
     APP_ATTEST_BUNDLE_ID: z.string().optional(),
     APP_ATTEST_ENV: z.enum(['development', 'production']).optional(),
+    /**
+     * Final phase: Android key attestation revocation status list (Google).
+     * `off` disables the check (tests / air-gapped); otherwise an http(s) URL.
+     */
+    ATTESTATION_STATUS_URL: z
+      .string()
+      .trim()
+      .default('https://android.googleapis.com/attestation/status')
+      .refine((v) => v === 'off' || /^https?:\/\/\S+$/.test(v), {
+        message: 'must be "off" or an http(s) URL',
+      }),
+
+    // ---- Phase 7: mobile TLS certificate pinning (served by GET /app/config) ----
+    /** Remote switch: the app enforces the pins only when this is true. */
+    CERT_PINNING_ENFORCE: booleanString.default(false),
+    /** Base64 SHA-256 of the server SPKI: current key + at least one backup. */
+    CERT_PINNING_SPKI_SHA256: commaList.default([]),
 
     // ---- Observability ----
     OTEL_EXPORTER_OTLP_ENDPOINT: httpUrl.optional(),
@@ -248,6 +303,13 @@ export const envSchema = z
           message: 'must not be true in production',
         });
       }
+      if (!env.ADMIN_COOKIE_SECURE) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_COOKIE_SECURE'],
+          message: 'must be true in production',
+        });
+      }
       if (!env.PUBLIC_BASE_URL.startsWith('https://')) {
         ctx.addIssue({
           code: 'custom',
@@ -266,6 +328,29 @@ export const envSchema = z
           message: `"${origin}" is not an origin (scheme://host[:port], no path)`,
         });
       }
+    }
+
+    // Phase 7: pins are base64 SHA-256 digests; enforcing needs a backup pin
+    // (a single pin bricks every installed app when the key rotates).
+    for (const pin of env.CERT_PINNING_SPKI_SHA256) {
+      if (!isSpkiPin(pin)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['CERT_PINNING_SPKI_SHA256'],
+          message: `"${pin}" is not a base64 SHA-256 digest (44 characters)`,
+        });
+      }
+    }
+    if (
+      env.CERT_PINNING_ENFORCE &&
+      new Set(env.CERT_PINNING_SPKI_SHA256).size < 2
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CERT_PINNING_SPKI_SHA256'],
+        message:
+          'needs at least 2 different pins (current + backup) when CERT_PINNING_ENFORCE=true',
+      });
     }
 
     // Integration groups: either configure all variables of a group or none.

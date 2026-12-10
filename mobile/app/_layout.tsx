@@ -8,7 +8,11 @@ import { isWebPreview, webPreviewProblem } from '../src/config/webPreview';
 import { useAppLockLifecycle } from '../src/hooks/useAppLockLifecycle';
 import { usePushNotifications } from '../src/push/usePushNotifications';
 import { logger } from '../src/security/logger';
-import { bootstrap } from '../src/services/app';
+import { enableAppSwitcherProtection } from '../src/security/screenProtection';
+import { Platform } from 'react-native';
+import { appVersion, bootstrap, services } from '../src/services/app';
+import { startNetworkSecurity } from '../src/services/networkSecurity';
+import { useIntegrityStore } from '../src/stores/integrityStore';
 import { watchConnectivity } from '../src/services/network';
 import { useAppStatusStore } from '../src/stores/appStatusStore';
 import { useAuthStore } from '../src/stores/authStore';
@@ -17,6 +21,7 @@ import { useSettingsStore } from '../src/stores/settingsStore';
 import { ConfigErrorScreen } from '../src/screens/StatusScreens';
 import { LockScreen } from '../src/screens/LockScreen';
 import { LoadingView } from '../src/ui/components';
+import { useAppFonts } from '../src/ui/fonts';
 import { OfflineBanner } from '../src/ui/OfflineBanner';
 import { WebPreviewBanner } from '../src/ui/WebPreviewBanner';
 import { useVaultLifecycle } from '../src/vault/useVaultLifecycle';
@@ -44,6 +49,13 @@ export default function RootLayout() {
   const locked = useLockStore((s) => s.locked);
   const lockEnabled = useSettingsStore((s) => s.lockEnabled);
 
+  // Stitch fonts: the splash stays until bootstrap AND fonts are done.
+  const fontsReady = useAppFonts();
+  const [booted, setBooted] = useState(false);
+  useEffect(() => {
+    if (booted && fontsReady) void SplashScreen.hideAsync().catch(() => undefined);
+  }, [booted, fontsReady]);
+
   useAppLockLifecycle();
 
   // Same guards as below, computed before any early return (hooks order).
@@ -66,12 +78,31 @@ export default function RootLayout() {
       return undefined;
     }
     const stop = watchConnectivity();
+    // Phase 7: pins + /app/config (kill-switch, minimum version, attestation
+    // mode) in the background; the web preview has no native networking.
+    if (Platform.OS === 'android' || Platform.OS === 'ios') {
+      const s = services();
+      void enableAppSwitcherProtection(Platform.OS);
+      void startNetworkSecurity({
+        baseUrl: getEnv().apiBaseUrl,
+        appVersion: appVersion(),
+        platform: Platform.OS,
+        pinning: s.pinning,
+        onUpdateRequired: () =>
+          useAppStatusStore.getState().requireUpdate('This version of OneAuth is no longer supported.'),
+        onAttestationMode: (mode) => useIntegrityStore.getState().setMode(mode),
+      }).catch((error: unknown) => logger.warn('Network security start failed', error));
+      void s.storage
+        .getIntegrityStatus()
+        .then((status) => useIntegrityStore.getState().setDeviceStatus(status))
+        .catch(() => undefined);
+    }
     bootstrap()
       .catch((error: unknown) => {
         logger.error('Bootstrap failed', error);
         useAuthStore.getState().setStatus('signedOut');
       })
-      .finally(() => void SplashScreen.hideAsync().catch(() => undefined));
+      .finally(() => setBooted(true));
     return stop;
   }, [configProblems]);
 
@@ -83,7 +114,7 @@ export default function RootLayout() {
     );
   }
 
-  if (status === 'booting') {
+  if (status === 'booting' || !fontsReady) {
     return (
       <SafeAreaProvider>
         <LoadingView label="Starting OneAuth" />

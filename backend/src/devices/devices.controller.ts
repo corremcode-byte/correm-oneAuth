@@ -17,10 +17,13 @@ import { Authenticated } from '../common/auth/roles.guard.js';
 import { Ctx, type RequestContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { AuthRateLimit } from '../rate-limit/auth-rate-limit.interceptor.js';
+import { AttestationGateGuard } from './attestation-gate.guard.js';
 import { DeviceSignatureGuard } from './device-signature.guard.js';
 import {
   deviceIdParamSchema,
   pushTokenSchema,
+  renameDeviceSchema,
+  type RenameDeviceInput,
   type PushTokenInput,
   registerDeviceSchema,
   type RegisterDeviceInput,
@@ -59,7 +62,27 @@ export class DevicesController {
   async list(
     @CurrentAuth() auth: AuthContext,
   ): Promise<{ devices: DeviceView[] }> {
-    return { devices: await this.devices.list(auth.userId) };
+    return { devices: await this.devices.list(auth.userId, auth.deviceId) };
+  }
+
+  @Patch(':id')
+  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @AuthRateLimit('deviceSensitive')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rename one of my devices (device-signed request)' })
+  rename(
+    @Param(new ZodValidationPipe(deviceIdParamSchema)) params: { id: string },
+    @Body(new ZodValidationPipe(renameDeviceSchema)) body: RenameDeviceInput,
+    @CurrentAuth() auth: AuthContext,
+    @Ctx() ctx: RequestContext,
+  ): Promise<DeviceView> {
+    return this.devices.rename(
+      auth.userId,
+      params.id,
+      body.displayName,
+      auth.deviceId,
+      ctx,
+    );
   }
 
   @Patch('me/push-token')
@@ -81,7 +104,7 @@ export class DevicesController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @UseGuards(AccessTokenGuard, DeviceSignatureGuard, AttestationGateGuard)
   @AuthRateLimit('deviceSensitive')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Remove one of my devices (device-signed request)' })

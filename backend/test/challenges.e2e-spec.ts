@@ -92,11 +92,9 @@ describe('Push approvals / challenges (e2e)', () => {
       .set(TOKEN_HEADER, token);
   }
 
-  function signedGet(device: SignedInDevice, path: string) {
-    return request(server())
-      .get(path)
-      .set(bearer(device.accessToken))
-      .set(signedHeaders(device.key, device.deviceId, 'GET', path));
+  /** Reading requests needs only the access token (no device signature). */
+  function bearerGet(device: SignedInDevice, path: string) {
+    return request(server()).get(path).set(bearer(device.accessToken));
   }
 
   /** Builds a fully signed response request (headers + body signature). */
@@ -214,7 +212,7 @@ describe('Push approvals / challenges (e2e)', () => {
       );
 
       // Pull on A (no push token: pull fallback).
-      const pending = await signedGet(phoneA, '/challenges/pending').expect(
+      const pending = await bearerGet(phoneA, '/challenges/pending').expect(
         200,
       );
       expect(pending.body.challenges).toHaveLength(1);
@@ -232,7 +230,7 @@ describe('Push approvals / challenges (e2e)', () => {
       });
       expect(JSON.stringify(pending.body)).not.toContain('"number"');
 
-      const detail = await signedGet(
+      const detail = await bearerGet(
         phoneA,
         `/challenges/${login.challengeId}`,
       ).expect(200);
@@ -280,7 +278,7 @@ describe('Push approvals / challenges (e2e)', () => {
       expect(await lastEmail(app, email, 'new_device')).toBeDefined();
       // Nothing pending any more.
       expect(
-        (await signedGet(phoneA, '/challenges/pending').expect(200)).body
+        (await bearerGet(phoneA, '/challenges/pending').expect(200)).body
           .challenges,
       ).toEqual([]);
     });
@@ -414,7 +412,7 @@ describe('Push approvals / challenges (e2e)', () => {
         status: 'expired',
       });
       expect(
-        (await signedGet(phoneA, '/challenges/pending').expect(200)).body
+        (await bearerGet(phoneA, '/challenges/pending').expect(200)).body
           .challenges,
       ).toEqual([]);
     });
@@ -484,7 +482,7 @@ describe('Push approvals / challenges (e2e)', () => {
       const { email } = await userWithPhone();
       const other = await userWithPhone();
       const login = await loginNewPhone(email);
-      await signedGet(other.phoneA, `/challenges/${login.challengeId}`).expect(
+      await bearerGet(other.phoneA, `/challenges/${login.challengeId}`).expect(
         404,
       );
       const res = await respond(
@@ -495,7 +493,7 @@ describe('Push approvals / challenges (e2e)', () => {
       ).expect(404);
       expect(res.body.error.code).toBe('CHALLENGE_NOT_FOUND');
       expect(
-        (await signedGet(other.phoneA, '/challenges/pending').expect(200)).body
+        (await bearerGet(other.phoneA, '/challenges/pending').expect(200)).body
           .challenges,
       ).toEqual([]);
       // Still pending for the owner's waiting phone.
@@ -521,6 +519,9 @@ describe('Push approvals / challenges (e2e)', () => {
         )
         .expect(204);
       const login = await loginNewPhone(email);
+      // The revoked phone can no longer read requests either.
+      await bearerGet(phoneA, '/challenges/pending').expect(401);
+      await bearerGet(phoneA, `/challenges/${login.challengeId}`).expect(401);
       await respond(phoneA, login.challengeId, 'approve', login.number).expect(
         401,
       );
@@ -529,14 +530,67 @@ describe('Push approvals / challenges (e2e)', () => {
       );
     });
 
-    it('unsigned / unauthenticated access -> 401; bad id -> 400; malformed / extra body -> 401 / 400', async () => {
+    it('reads are bearer-only (no device headers, no biometric); answering still needs the device-signed body', async () => {
+      const { email, phoneA } = await userWithPhone();
+      const login = await loginNewPhone(email);
+
+      // No X-OneAuth-* headers at all: list and detail both work.
+      const list = await request(server())
+        .get('/challenges/pending')
+        .set(bearer(phoneA.accessToken))
+        .expect(200);
+      const listed = list.body as { challenges: { id: string }[] };
+      expect(listed.challenges.map((c) => c.id)).toEqual([login.challengeId]);
+      const one = await request(server())
+        .get(`/challenges/${login.challengeId}`)
+        .set(bearer(phoneA.accessToken))
+        .expect(200);
+      expect(one.body.id).toBe(login.challengeId);
+      expect(one.body.number).toBeUndefined();
+      // Reading changes nothing: still pending, attempts untouched.
+      expect(one.body).toMatchObject({
+        status: 'pending',
+        remainingAttempts: 3,
+      });
+      await bearerGet(phoneA, `/challenges/${login.challengeId}`).expect(200);
+
+      // Answering with only the bearer token (no device headers / body signature) -> 401.
+      await request(server())
+        .post(`/challenges/${login.challengeId}/response`)
+        .set(bearer(phoneA.accessToken))
+        .send({ decision: 'approve', number: login.number })
+        .expect(401);
+      expect((await poll(login.challengeToken).expect(200)).body.status).toBe(
+        'pending',
+      );
+
+      // A properly signed answer still works.
+      await respond(phoneA, login.challengeId, 'approve', login.number).expect(
+        200,
+      );
+    });
+
+    it('read endpoints are rate limited per device from the access token (429 after 60/min)', async () => {
+      const { phoneA } = await userWithPhone();
+      let last = 0;
+      for (let i = 0; i < 61; i += 1) {
+        last = (await bearerGet(phoneA, '/challenges/pending')).status;
+        if (last === 429) break;
+      }
+      expect(last).toBe(429);
+    });
+
+    it('unauthenticated access -> 401; bad id -> 400; malformed / extra body -> 401 / 400', async () => {
       const { phoneA } = await userWithPhone();
       await request(server()).get('/challenges/pending').expect(401);
       await request(server())
-        .get('/challenges/pending')
-        .set(bearer(phoneA.accessToken))
+        .get('/challenges/0190f000-0000-7000-8000-0000000000c1')
         .expect(401);
-      await signedGet(phoneA, '/challenges/not-a-uuid').expect(400);
+      await request(server())
+        .get('/challenges/pending')
+        .set(bearer('not-a-real-token'))
+        .expect(401);
+      await bearerGet(phoneA, '/challenges/not-a-uuid').expect(400);
       const r = buildResponse(
         phoneA,
         '0190f000-0000-7000-8000-0000000000c1',
@@ -934,7 +988,7 @@ describe('Push approvals / challenges (e2e)', () => {
         expect(rows).toHaveLength(1);
         // Pull fallback still shows the request.
         expect(
-          (await signedGet(phoneA, '/challenges/pending').expect(200)).body
+          (await bearerGet(phoneA, '/challenges/pending').expect(200)).body
             .challenges,
         ).toHaveLength(1);
       } finally {
@@ -982,7 +1036,7 @@ describe('Push approvals / challenges (e2e)', () => {
         userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140.0',
       });
       expect(created.number).toMatch(/^\d{2}$/);
-      const pending = await signedGet(phone, '/challenges/pending').expect(200);
+      const pending = await bearerGet(phone, '/challenges/pending').expect(200);
       expect(pending.body.challenges[0]).toMatchObject({
         id: created.challengeId,
         type: 'login_admin',

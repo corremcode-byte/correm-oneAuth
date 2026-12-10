@@ -144,6 +144,16 @@ export class AdminUsersService {
     };
   }
 
+  /** Phase 6: one user (404 when unknown). */
+  async get(userId: string): Promise<AdminUserView> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: userSelect,
+    });
+    if (!user) throw ApiError.notFound('User not found.');
+    return toView(user);
+  }
+
   async list(
     query: ListUsersQuery,
   ): Promise<{ items: AdminUserView[]; nextCursor: string | null }> {

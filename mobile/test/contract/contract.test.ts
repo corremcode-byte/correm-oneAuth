@@ -13,6 +13,10 @@
  * pushTokenSchema, and the ONE body signature of POST
  * /challenges/:id/response is verified with the backend's own
  * challengeResponseMessage (like ChallengeResponseSignatureGuard).
+ * Phase 5: backup upload/download/delete, device rename, recovery codes
+ * status, assisted-recovery request / ticket use / cancel use the backend's
+ * uploadBackupSchema, renameDeviceSchema, recoveryRequestSchema and
+ * recoveryUseSchema; signed routes are checked like DeviceSignatureGuard.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -36,7 +40,13 @@ import {
   challengeResponseSchema,
   challengeTokenSchema,
 } from '../../../backend/src/challenges/challenges.schemas';
-import { pushTokenSchema, registerDeviceSchema } from '../../../backend/src/devices/devices.schemas';
+import { uploadBackupSchema } from '../../../backend/src/backups/backups.schemas';
+import {
+  pushTokenSchema,
+  registerDeviceSchema,
+  renameDeviceSchema,
+} from '../../../backend/src/devices/devices.schemas';
+import { recoveryRequestSchema } from '../../../backend/src/recovery/assisted-recovery.schemas';
 import {
   registrationMessage,
   signedRequestMessage,
@@ -44,10 +54,15 @@ import {
 } from '../../../backend/src/devices/public-key';
 import { ApiClient } from '../../src/api/client';
 import { createAuthApi } from '../../src/api/endpoints';
+import { BackupService } from '../../src/backup/BackupService';
+import { expoAead } from '../../src/vault/aead';
+import { VaultService } from '../../src/vault/VaultService';
 import { registerThisDevice } from '../../src/features/auth/deviceRegistration';
 import { SecureStorage } from '../../src/security/secureStorage';
 import { SoftwareDeviceKey } from '../fakes/softwareDeviceKey';
-import { deviceView, meView, memoryBackend } from '../helpers/fakeBackend';
+import { fastDerive, PASS } from '../helpers/backupServer';
+import { deviceView, meView, memoryBackend, memoryFileStore } from '../helpers/fakeBackend';
+import { account, addAccount, secretFor } from '../helpers/vault';
 import { nodeFetch } from '../helpers/nodeFetch';
 
 interface Route {
@@ -83,6 +98,26 @@ class ContractServer {
   private statusPolls = 0;
   readonly answers: { decision: string; number?: string }[] = [];
   readonly pushTokens: unknown[] = [];
+  /** Phase 5 state. */
+  readonly backups: { version: number; body: Record<string, unknown> }[] = [];
+  readonly renamed: unknown[] = [];
+  readonly recoveryRequests: unknown[] = [];
+  readonly cancelledRequests: string[] = [];
+  readonly restored: string[] = [];
+
+  private backupView(b: { version: number; body: Record<string, unknown> }) {
+    return {
+      version: b.version,
+      formatVersion: b.body.formatVersion,
+      cipher: b.body.cipher,
+      kdf: b.body.kdf,
+      wrappedVaultKey: b.body.wrappedVaultKey,
+      ciphertext: b.body.ciphertext,
+      sizeBytes: 100,
+      createdAt: new Date().toISOString(),
+      createdByDeviceId: this.deviceId,
+    };
+  }
 
   private challengeView() {
     const now = Date.now();
@@ -168,12 +203,10 @@ class ContractServer {
     },
     'GET /challenges/pending': {
       bearer: true,
-      signed: true,
       handle: () => ({ status: 200, body: { challenges: [this.challengeView()] } }),
     },
     'GET /challenges/{id}': {
       bearer: true,
-      signed: true,
       handle: () => ({ status: 200, body: this.challengeView() }),
     },
     'POST /challenges/{id}/response': {
@@ -249,6 +282,121 @@ class ContractServer {
       handle: () => ({ status: 200, body: { status: 'otp_required', otpId: 'otp_'.padEnd(22, 'y'), expiresIn: 300 } }),
     },
     'POST /auth/logout': { bearer: true, handle: () => ({ status: 204 }) },
+
+    // ---------------------------------------------------------- Phase 5 ----
+    'GET /backups': {
+      bearer: true,
+      handle: () => ({
+        status: 200,
+        body: {
+          backups: [...this.backups].reverse().map((b) => ({
+            version: b.version,
+            formatVersion: 1,
+            cipher: 'AES-256-GCM',
+            kdfAlgorithm: 'argon2id',
+            sizeBytes: 100,
+            createdAt: new Date().toISOString(),
+            createdByDevice: { id: this.deviceId, displayName: 'Pixel' },
+          })),
+          latestVersion: this.backups.at(-1)?.version ?? null,
+          keepVersions: 5,
+          maxBytes: 262_144,
+        },
+      }),
+    },
+    'PUT /backups': {
+      bearer: true,
+      signed: true,
+      body: uploadBackupSchema,
+      handle: ({ body }) => {
+        const b = body as { baseVersion: number | null };
+        const latest = this.backups.at(-1)?.version ?? null;
+        if (b.baseVersion !== latest) return { status: 409, body: err(409, 'BACKUP_VERSION_CONFLICT') };
+        const version = (latest ?? 0) + 1;
+        this.backups.push({ version, body: body as Record<string, unknown> });
+        return { status: 201, body: { version, sizeBytes: 100, createdAt: new Date().toISOString(), prunedVersions: 0 } };
+      },
+    },
+    'GET /backups/latest': {
+      bearer: true,
+      signed: true,
+      handle: () => {
+        const b = this.backups.at(-1);
+        return b ? { status: 200, body: this.backupView(b) } : { status: 404, body: err(404, 'NOT_FOUND') };
+      },
+    },
+    'GET /backups/{version}': {
+      bearer: true,
+      signed: true,
+      handle: ({ url }) => {
+        const v = Number(url.split('/')[2]);
+        const b = this.backups.find((x) => x.version === v);
+        return b ? { status: 200, body: this.backupView(b) } : { status: 404, body: err(404, 'NOT_FOUND') };
+      },
+    },
+    'POST /backups/{version}/restored': {
+      bearer: true,
+      handle: ({ url }) => {
+        this.restored.push(url.split('/')[2] ?? '');
+        return { status: 204 };
+      },
+    },
+    'DELETE /backups': {
+      bearer: true,
+      signed: true,
+      handle: () => {
+        const deleted = this.backups.length;
+        this.backups.length = 0;
+        return { status: 200, body: { deleted } };
+      },
+    },
+    'PATCH /devices/{id}': {
+      bearer: true,
+      signed: true,
+      body: renameDeviceSchema,
+      handle: ({ body }) => {
+        this.renamed.push(body);
+        return { status: 200, body: deviceView({ displayName: (body as { displayName: string }).displayName }) };
+      },
+    },
+    'GET /me/recovery-codes/status': {
+      bearer: true,
+      handle: () => ({ status: 200, body: { remaining: 2, total: 10, low: true } }),
+    },
+    'GET /me/recovery-requests': {
+      bearer: true,
+      handle: () => ({
+        status: 200,
+        body: {
+          requests: [
+            {
+              id: 'req-1',
+              status: 'pending',
+              requestedAt: new Date().toISOString(),
+              delayUntil: new Date(Date.now() + 86_400_000).toISOString(),
+              expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+              decidedAt: null,
+              ticketExpiresAt: null,
+            },
+          ],
+        },
+      }),
+    },
+    'POST /me/recovery-requests/{id}/cancel': {
+      bearer: true,
+      signed: true,
+      handle: ({ url }) => {
+        this.cancelledRequests.push(url.split('/')[3] ?? '');
+        return { status: 200, body: { status: 'cancelled' } };
+      },
+    },
+    'POST /auth/recovery/request': {
+      body: recoveryRequestSchema,
+      handle: ({ body }) => {
+        this.recoveryRequests.push(body);
+        return { status: 202, body: { status: 'request_received' } };
+      },
+    },
   };
 
   async start() {
@@ -266,7 +414,9 @@ class ContractServer {
     const pathOnly = url.split('?')[0]!;
     const template = pathOnly
       .replace(/^\/devices\/(?!me\/)[^/]+$/, '/devices/{id}')
-      .replace(/^\/challenges\/(?!pending$)[^/]+(\/response)?$/, '/challenges/{id}$1');
+      .replace(/^\/challenges\/(?!pending$)[^/]+(\/response)?$/, '/challenges/{id}$1')
+      .replace(/^\/backups\/\d+(\/restored)?$/, '/backups/{version}$1')
+      .replace(/^\/me\/recovery-requests\/[^/]+\/cancel$/, '/me/recovery-requests/{id}/cancel');
     const key = `${req.method} ${template}`;
     this.seen.push(key);
     const route = this.routes[key];
@@ -472,6 +622,79 @@ describe('contract: app <-> backend rules over real HTTP', () => {
     ]);
     expect(server.violations).toEqual([]);
     server.loginAnswer = 'otp';
+  });
+
+  it('Phase 5: backup on/upload/download/restore/delete, rename, recovery status/requests/ticket pass every backend check', async () => {
+    const keys = new SoftwareDeviceKey('strongbox');
+    const kv = memoryBackend();
+    const storage = new SecureStorage(kv);
+    const client = new ApiClient({
+      baseUrl: server.baseUrl,
+      timeoutMs: 5000,
+      appVersion: '0.1.0',
+      platform: 'android',
+      tokenStore: storage,
+      device: storage,
+      signer: keys,
+      randomBytes: (n) => Uint8Array.from(randomBytes(n)),
+      fetch: nodeFetch,
+    });
+    const api = createAuthApi(client);
+    const login = await api.login('alice@example.com', 'violet-harbor-lantern-93');
+    if (login.status !== 'otp_required') throw new Error('expected otp_required');
+    const ticket = await api.verifyOtp(login.otpId, '123456');
+    await registerThisDevice({
+      api,
+      client,
+      keys,
+      info: { platform: 'android', appVersion: '0.1.0', model: 'Pixel' },
+      storage,
+      ticket,
+    });
+
+    const rnd = (n: number) => Uint8Array.from(randomBytes(n));
+    const vault = new VaultService({ keys: storage, files: memoryFileStore(), aead: expoAead, randomBytes: rnd });
+    await vault.unlock();
+    await addAccount(vault, account({ issuer: 'Contract', secret: secretFor(1) }));
+    const backup = new BackupService({ api, vault, storage, aead: expoAead, randomBytes: rnd, derive: fastDerive });
+    await expect(backup.enable(PASS)).resolves.toEqual({ uploaded: true });
+    await addAccount(vault, account({ issuer: 'Second', secret: secretFor(2) }));
+    await backup.backupNow();
+    expect((await api.listBackups()).latestVersion).toBe(2);
+
+    // A second phone restores version 1 (signed download, restored audit).
+    const fresh = new VaultService({ keys: new SecureStorage(memoryBackend()), files: memoryFileStore(), aead: expoAead, randomBytes: rnd });
+    await fresh.unlock();
+    const restorer = new BackupService({ api, vault: fresh, storage: new SecureStorage(memoryBackend()), aead: expoAead, randomBytes: rnd, derive: fastDerive });
+    await expect(restorer.prepareRestore(PASS, 1)).resolves.toMatchObject({ version: 1, accountCount: 1 });
+    await restorer.completeRestore('replace');
+    expect(fresh.listAccounts().map((a) => a.issuer)).toEqual(['Contract']);
+    await restorer.prepareRestore(PASS, null);
+    restorer.cancelRestore();
+    expect(server.restored).toEqual(['1']);
+
+    await expect(backup.disable()).resolves.toBe(2);
+    expect(server.backups).toHaveLength(0);
+
+    expect((await api.renameDevice(deviceView().id, 'Work phone')).displayName).toBe('Work phone');
+    expect(server.renamed).toEqual([{ displayName: 'Work phone' }]);
+    expect(await api.recoveryCodesStatus()).toEqual({ remaining: 2, total: 10, low: true });
+    const { requests } = await api.recoveryRequests();
+    expect((await api.cancelRecoveryRequest(requests[0]!.id)).status).toBe('cancelled');
+    expect(server.cancelledRequests).toEqual(['req-1']);
+
+    // Unauthenticated lost-phone flows.
+    await api.requestAssistedRecovery('alice@example.com', 'lost my phone on the train');
+    await api.requestAssistedRecovery('alice@example.com');
+    expect(server.recoveryRequests).toEqual([
+      { email: 'alice@example.com', reason: 'lost my phone on the train' },
+      { email: 'alice@example.com' },
+    ]);
+    await api.useRecoveryTicket('alice@example.com', 'violet-harbor-lantern-93', 'ABCDE-FGHJK-MNPQR-STVWX');
+
+    // The passphrase never left the phone.
+    expect(JSON.stringify(server.backups)).not.toContain(PASS);
+    expect(server.violations).toEqual([]);
   });
 
   it('every endpoint the app called exists in the backend OpenAPI document (/docs-json)', () => {

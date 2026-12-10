@@ -101,6 +101,18 @@ enum SigningKeyStatus {
   @@map("signing_key_status")
 }
 
+/// Phase 5: superadmin-assisted recovery (doc 4.8 / 9.12).
+enum RecoveryRequestStatus {
+  pending
+  approved
+  rejected
+  expired
+  completed
+  cancelled
+
+  @@map("recovery_request_status")
+}
+
 /// One identity per person (future OIDC `sub`). Email is stored lower-case.
 model User {
   id                String     @id @default(uuid(7)) @db.Uuid
@@ -122,8 +134,12 @@ model User {
   devices             Device[]
   refreshTokens       RefreshToken[]
   recoveryCodes       RecoveryCode[]
-  actionTokens        ActionToken[]  @relation("ActionTokenUser")
-  createdActionTokens ActionToken[]  @relation("ActionTokenCreator")
+  actionTokens        ActionToken[]     @relation("ActionTokenUser")
+  createdActionTokens ActionToken[]     @relation("ActionTokenCreator")
+  vaultBackups        VaultBackup[]
+  recoveryRequests    RecoveryRequest[] @relation("RecoveryRequestUser")
+  decidedRecoveries   RecoveryRequest[] @relation("RecoveryRequestDecider")
+  adminSessions       AdminSession[]
 
   @@map("users")
 }
@@ -144,6 +160,10 @@ model Device {
   pushToken         String?           @map("push_token")
   attestationStatus AttestationStatus @default(not_checked) @map("attestation_status")
   attestedAt        DateTime?         @map("attested_at") @db.Timestamptz(3)
+  /// Phase 7 (iOS): attested App Attest public key (SPKI DER, base64) for assertions.
+  appAttestPublicKey String?          @map("app_attest_public_key")
+  /// Phase 7 (iOS): last App Attest sign counter (assertions must increase it).
+  appAttestCounter  Int?              @map("app_attest_counter")
   lastSeenAt        DateTime?         @map("last_seen_at") @db.Timestamptz(3)
   status            DeviceStatus      @default(active)
   revokedAt         DateTime?         @map("revoked_at") @db.Timestamptz(3)
@@ -153,9 +173,11 @@ model Device {
 
   user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
   refreshTokens RefreshToken[]
+  vaultBackups  VaultBackup[]
+  adminSessions AdminSession[]
 
-  @@index([userId], map: "devices_user_id_active_idx", where: raw("status = 'active'"))
   @@unique([pushToken], map: "devices_push_token_key", where: raw("push_token IS NOT NULL"))
+  @@index([userId], map: "devices_user_id_active_idx", where: raw("status = 'active'"))
   @@map("devices")
 }
 
@@ -176,9 +198,9 @@ model RefreshToken {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user     User          @relation(fields: [userId], references: [id], onDelete: Restrict)
-  device   Device        @relation(fields: [deviceId], references: [id], onDelete: Restrict)
-  parent   RefreshToken? @relation("RefreshTokenParent", fields: [parentId], references: [id], onDelete: SetNull)
+  user     User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  device   Device         @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  parent   RefreshToken?  @relation("RefreshTokenParent", fields: [parentId], references: [id], onDelete: SetNull)
   children RefreshToken[] @relation("RefreshTokenParent")
 
   @@index([familyId])
@@ -233,6 +255,10 @@ model SecurityPolicy {
   lockoutPolicy       Json            @map("lockout_policy")
   sessionPolicy       Json            @map("session_policy")
   minAppVersion       Json            @map("min_app_version")
+  /// Phase 5: assisted recovery delays (validated with defaults in policy.schema.ts).
+  recoveryPolicy      Json            @default("{}") @map("recovery_policy")
+  /// Phase 7: risk / abuse rules (validated with defaults in policy.schema.ts).
+  riskPolicy          Json            @default("{}") @map("risk_policy")
   updatedBy           String?         @map("updated_by") @db.Uuid
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -288,4 +314,96 @@ model SigningKey {
 
   @@unique([status], map: "signing_keys_single_active_key", where: raw("status = 'active'"))
   @@map("signing_keys")
+}
+
+/// Phase 5 (doc 4.7 / 8.2 / 9.8): end-to-end encrypted vault backups. The
+/// server stores opaque bytes only: it never sees the passphrase, the vault
+/// key or any TOTP secret. The last N versions per user are kept.
+model VaultBackup {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  version           Int
+  /// nonce(12) | AES-256-GCM ciphertext | tag(16)
+  ciphertext        Bytes
+  /// nonce(12) | AES-256-GCM(wrapping key, vault key) | tag(16)
+  wrappedVaultKey   Bytes    @map("wrapped_vault_key")
+  /// { algorithm, salt, parameters } - allow-listed in backups.schemas.ts
+  kdf               Json
+  cipher            String
+  formatVersion     Int      @map("format_version")
+  createdByDeviceId String?  @map("created_by_device_id") @db.Uuid
+  sizeBytes         Int      @map("size_bytes")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user            User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  createdByDevice Device? @relation(fields: [createdByDeviceId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, version(sort: Desc)], map: "vault_backups_user_id_version_desc_key")
+  @@map("vault_backups")
+}
+
+/// Phase 5 (doc 4.8): superadmin-assisted recovery for users without a
+/// working device or recovery code. Approval only after delay_until; the
+/// approval mails a one-time recovery ticket (hash stored here).
+model RecoveryRequest {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  userId          String                @map("user_id") @db.Uuid
+  status          RecoveryRequestStatus @default(pending)
+  requestedAt     DateTime              @default(now()) @map("requested_at") @db.Timestamptz(3)
+  delayUntil      DateTime              @map("delay_until") @db.Timestamptz(3)
+  /// A pending request that nobody decided expires at this time.
+  expiresAt       DateTime              @map("expires_at") @db.Timestamptz(3)
+  /// The user's own words (optional, shown to the superadmin).
+  reason          String?
+  /// Superadmin notes (identity check done, ...).
+  notes           String?
+  decidedBy       String?               @map("decided_by") @db.Uuid
+  decidedAt       DateTime?             @map("decided_at") @db.Timestamptz(3)
+  ip              String?               @db.Inet
+  cancelTokenHash String                @unique @map("cancel_token_hash")
+  ticketHash      String?               @unique @map("ticket_hash")
+  ticketExpiresAt DateTime?             @map("ticket_expires_at") @db.Timestamptz(3)
+  completedAt     DateTime?             @map("completed_at") @db.Timestamptz(3)
+  cancelledAt     DateTime?             @map("cancelled_at") @db.Timestamptz(3)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user    User  @relation("RecoveryRequestUser", fields: [userId], references: [id], onDelete: Restrict)
+  decider User? @relation("RecoveryRequestDecider", fields: [decidedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId], map: "recovery_requests_one_open_per_user", where: raw("status = ANY (ARRAY['pending'::recovery_request_status, 'approved'::recovery_request_status])"))
+  @@index([status, requestedAt(sort: Desc)])
+  @@index([userId, requestedAt(sort: Desc)])
+  @@map("recovery_requests")
+}
+
+/// Phase 6: server-side web admin sessions (doc 8.2 / 9.9). The browser holds
+/// an opaque random value in a `__Host-` cookie; only its SHA-256 is stored.
+/// Idle 15 min / absolute 12 h at most (policy session_policy.admin*).
+model AdminSession {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  sessionHash        String    @unique @map("session_hash")
+  userId             String    @map("user_id") @db.Uuid
+  /// The phone that approved the sign-in (NULL for the recovery-code fallback).
+  approvedByDeviceId String?   @map("approved_by_device_id") @db.Uuid
+  /// "push" (phone approval) or "recovery_code" (recovery code + email OTP).
+  authMethod         String    @map("auth_method")
+  ip                 String?
+  userAgent          String?   @map("user_agent")
+  idleExpiresAt      DateTime  @map("idle_expires_at") @db.Timestamptz(3)
+  absoluteExpiresAt  DateTime  @map("absolute_expires_at") @db.Timestamptz(3)
+  lastSeenAt         DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  /// Last fresh push re-approval (sensitive actions need one within 5 min).
+  reauthenticatedAt  DateTime? @map("reauthenticated_at") @db.Timestamptz(3)
+  revokedAt          DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason       String?   @map("revoke_reason")
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user             User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  approvedByDevice Device? @relation(fields: [approvedByDeviceId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([absoluteExpiresAt], map: "admin_sessions_active_idx", where: raw("revoked_at IS NULL"))
+  @@map("admin_sessions")
 }

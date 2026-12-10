@@ -11,6 +11,8 @@ export default function AuthLayout() {
         headerBackButtonDisplayMode: 'minimal',
         headerStyle: { backgroundColor: t.colors.background },
         headerTintColor: t.colors.primary,
+        headerShadowVisible: false,
+        headerTitleStyle: { fontFamily: t.family.semibold, color: t.colors.text },
         contentStyle: { backgroundColor: t.colors.background },
       }}
     />

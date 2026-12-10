@@ -100,7 +100,7 @@ describe('ApprovalsScreen (tab)', () => {
     expect(ctx.backend.requests).toHaveLength(0);
   });
 
-  it('signed in: loads once (one signed GET) and lists the request; tap opens it', async () => {
+  it('signed in: loads once (one bearer GET, no biometric prompt) and lists the request; tap opens it', async () => {
     await signIn();
     ctx.backend.on('GET /challenges/pending', {
       status: 200,
@@ -117,7 +117,9 @@ describe('ApprovalsScreen (tab)', () => {
       screen.getByTestId(`approval-item-countdown-${CID}`),
     ).toHaveTextContent('Expires in 1:40');
     expect(ctx.backend.calls('GET /challenges/pending')).toHaveLength(1);
-    expect(ctx.keys.prompts).toEqual(['Confirm to see sign-in requests']);
+    expect(ctx.keys.prompts).toEqual([]);
+    const [req] = ctx.backend.calls('GET /challenges/pending');
+    expect(req!.headers['x-oneauth-signature']).toBeUndefined();
     await fireEvent.press(screen.getByTestId(`approval-item-${CID}`));
     expect(mockRouter.push).toHaveBeenCalledWith({
       pathname: '/approval/[id]',

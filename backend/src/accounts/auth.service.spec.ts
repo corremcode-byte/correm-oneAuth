@@ -33,6 +33,12 @@ function activeUser(overrides: Record<string, unknown> = {}) {
 }
 
 function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
+  // Phase 7: risk / abuse rules
+  const risk = {
+    assertLoginAllowed: vi.fn().mockResolvedValue(undefined),
+    recordLoginFailure: vi.fn().mockResolvedValue(undefined),
+    recordSignIn: vi.fn().mockResolvedValue(undefined),
+  };
   const prisma = {
     user: {
       findUnique: vi.fn().mockResolvedValue(null),
@@ -77,26 +83,22 @@ function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
     ttlSeconds: 300,
   };
   const tickets = {
-    issue: vi
-      .fn()
-      .mockResolvedValue({
-        registrationTicket: 'ticket',
-        nonce: 'nonce',
-        expiresIn: 300,
-      }),
+    issue: vi.fn().mockResolvedValue({
+      registrationTicket: 'ticket',
+      nonce: 'nonce',
+      expiresIn: 300,
+    }),
   };
   const recoveryCodes = {
     findUnused: vi.fn().mockResolvedValue(null),
     consume: vi.fn().mockResolvedValue(true),
   };
   const policies = {
-    get: vi
-      .fn()
-      .mockResolvedValue({
-        ...DEFAULT_POLICIES,
-        selfSignup: true,
-        ...policyOverrides,
-      }),
+    get: vi.fn().mockResolvedValue({
+      ...DEFAULT_POLICIES,
+      selfSignup: true,
+      ...policyOverrides,
+    }),
   };
   const notifications = { sendEmail: vi.fn().mockResolvedValue(undefined) };
   const audit = { record: vi.fn().mockResolvedValue(undefined) };
@@ -111,6 +113,10 @@ function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
       pushQueued: 1,
     }),
   };
+  const assisted = {
+    findApprovedByTicket: vi.fn().mockResolvedValue(null),
+    consumeTicket: vi.fn().mockResolvedValue(true),
+  };
   const service = new AuthService(
     prisma as never,
     hasher as never,
@@ -123,8 +129,12 @@ function makeService(policyOverrides: Partial<SecurityPolicies> = {}) {
     notifications as never,
     audit as never,
     challenges as never,
+    assisted as never,
+    risk as never,
   );
   return {
+    risk,
+    assisted,
     challenges,
     service,
     prisma,
@@ -159,6 +169,72 @@ function expectInvalidCredentials(error: ApiError): void {
 }
 
 describe('AuthService', () => {
+  describe('Phase 6: verifyAdminPassword', () => {
+    it('unknown email -> generic error, audited as admin.login.failure', async () => {
+      const s = makeService();
+      const error = await caught(
+        s.service.verifyAdminPassword('ghost@example.com', PASSWORD, ctx),
+      );
+      expectInvalidCredentials(error);
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.ADMIN_LOGIN_FAILURE,
+          metadata: { reason: 'unknown_email' },
+        }),
+      );
+    });
+  });
+
+  describe('Phase 7: risk rules on the password step', () => {
+    it('a credential-stuffing lock answers 429 before any account lookup', async () => {
+      const s = makeService();
+      s.risk.assertLoginAllowed.mockRejectedValue(ApiError.tooManyAttempts(60));
+      const error = await caught(
+        s.service.login({ email: 'alice@example.com', password: PASSWORD }, ctx),
+      );
+      expect(error.getStatus()).toBe(429);
+      expect(s.risk.assertLoginAllowed).toHaveBeenCalledWith(
+        ctx,
+        'alice@example.com',
+      );
+      expect(s.prisma.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('unknown email and wrong password both count for the stuffing rule', async () => {
+      const unknown = makeService();
+      await caught(
+        unknown.service.login({ email: 'ghost@example.com', password: PASSWORD }, ctx),
+      );
+      expect(unknown.risk.recordLoginFailure).toHaveBeenCalledWith(
+        ctx,
+        'ghost@example.com',
+        null,
+      );
+      const wrong = makeService();
+      wrong.prisma.user.findUnique.mockResolvedValue(activeUser());
+      wrong.hasher.verify.mockResolvedValue(false);
+      await caught(
+        wrong.service.login({ email: 'alice@example.com', password: 'nope' }, ctx),
+      );
+      expect(wrong.risk.recordLoginFailure).toHaveBeenCalledWith(
+        ctx,
+        'alice@example.com',
+        'user-1',
+      );
+      expect(wrong.risk.recordSignIn).not.toHaveBeenCalled();
+    });
+
+    it('a correct password reports the sign-in (impossible travel)', async () => {
+      const s = makeService();
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      await s.service
+        .login({ email: 'alice@example.com', password: PASSWORD }, ctx)
+        .catch(() => undefined);
+      expect(s.risk.recordSignIn).toHaveBeenCalledWith('user-1', ctx, 'login');
+      expect(s.risk.recordLoginFailure).not.toHaveBeenCalled();
+    });
+  });
+
   describe('login', () => {
     it('unknown email -> INVALID_CREDENTIALS after a dummy verify and shadow/IP counting', async () => {
       const s = makeService();
@@ -647,6 +723,19 @@ describe('AuthService', () => {
   describe('verifyOtp', () => {
     const input = { otpId: 'A'.repeat(22), code: '123456' };
 
+    it('Phase 6: a web admin fallback OTP is never accepted here', async () => {
+      const s = makeService();
+      s.otp.verify.mockResolvedValue({
+        purpose: 'admin_login',
+        email: 'root@correm.com',
+        payload: { userId: 'user-1', recoveryCodeId: 'c1' },
+      });
+      const error = await caught(s.service.verifyOtp(input, ctx));
+      expect(error.code).toBe(ErrorCode.OTP_INVALID);
+      expect(s.tickets.issue).not.toHaveBeenCalled();
+      expect(s.recoveryCodes.consume).not.toHaveBeenCalled();
+    });
+
     it('invalid / expired / used code -> 400 OTP_INVALID and audited', async () => {
       const s = makeService();
       const error = await caught(s.service.verifyOtp(input, ctx));
@@ -874,6 +963,95 @@ describe('AuthService', () => {
       expect((await caught(s.service.resendOtp('otp-1', ctx))).code).toBe(
         ErrorCode.OTP_RESEND_TOO_SOON,
       );
+    });
+  });
+
+  describe('useRecoveryCode - Phase 5 assisted-recovery ticket', () => {
+    const ticketInput = {
+      email: 'alice@example.com',
+      password: PASSWORD,
+      recoveryTicket: 'ABCDE-FGHJK-MNPQR-STVWX',
+    };
+
+    it('valid password + approved ticket -> recovery OTP bound to the request (ticket not consumed yet)', async () => {
+      const s = makeService();
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      s.assisted.findApprovedByTicket.mockResolvedValue('req-1');
+      const result = await s.service.useRecoveryCode(ticketInput, ctx);
+      expect(result.status).toBe('otp_required');
+      expect(s.assisted.findApprovedByTicket).toHaveBeenCalledWith(
+        'user-1',
+        'ABCDE-FGHJK-MNPQR-STVWX',
+      );
+      expect(s.recoveryCodes.findUnused).not.toHaveBeenCalled();
+      expect(s.assisted.consumeTicket).not.toHaveBeenCalled();
+      expect(s.otp.create).toHaveBeenCalledWith(
+        'recovery',
+        'alice@example.com',
+        {
+          userId: 'user-1',
+          recoveryRequestId: 'req-1',
+        },
+      );
+    });
+
+    it('wrong / expired ticket -> generic INVALID_CREDENTIALS + account failure', async () => {
+      const s = makeService();
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      expectInvalidCredentials(
+        await caught(s.service.useRecoveryCode(ticketInput, ctx)),
+      );
+      expect(s.lockout.recordAccountFailure).toHaveBeenCalledTimes(1);
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.RECOVERY_FAILED,
+          metadata: { reason: 'wrong_recovery_ticket' },
+        }),
+      );
+      expect(s.otp.create).not.toHaveBeenCalled();
+    });
+
+    it('verifyOtp with a ticket OTP -> consumes the ticket once, registration ticket marked "assisted"', async () => {
+      const s = makeService();
+      s.otp.verify.mockResolvedValue({
+        purpose: 'recovery',
+        email: 'alice@example.com',
+        payload: { userId: 'user-1', recoveryRequestId: 'req-1' },
+      });
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      const result = await s.service.verifyOtp(
+        { otpId: 'otp-1', code: '123456' },
+        ctx,
+      );
+      expect(result.status).toBe('device_registration_required');
+      expect(s.assisted.consumeTicket).toHaveBeenCalledWith(
+        'req-1',
+        'user-1',
+        ctx,
+      );
+      expect(s.recoveryCodes.consume).not.toHaveBeenCalled();
+      expect(s.tickets.issue).toHaveBeenCalledWith('user-1', 'recovery', {
+        recoveryMethod: 'assisted',
+      });
+    });
+
+    it('verifyOtp: ticket already used / expired meanwhile -> OTP_INVALID, no registration ticket', async () => {
+      const s = makeService();
+      s.otp.verify.mockResolvedValue({
+        purpose: 'recovery',
+        email: 'alice@example.com',
+        payload: { userId: 'user-1', recoveryRequestId: 'req-1' },
+      });
+      s.prisma.user.findUnique.mockResolvedValue(activeUser());
+      s.assisted.consumeTicket.mockResolvedValue(false);
+      expect(
+        (
+          await caught(
+            s.service.verifyOtp({ otpId: 'otp-1', code: '123456' }, ctx),
+          )
+        ).code,
+      ).toBe(ErrorCode.OTP_INVALID);
+      expect(s.tickets.issue).not.toHaveBeenCalled();
     });
   });
 

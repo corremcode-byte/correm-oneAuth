@@ -41,6 +41,12 @@ export class FakeBackend {
     return this;
   }
 
+  /** Replace every handler of a route (instead of queueing after them). */
+  set(route: string, handler: Handler | Reply): this {
+    this.routes.delete(route);
+    return this.on(route, handler);
+  }
+
   calls(route: string): RecordedRequest[] {
     const [method, path] = route.split(' ');
     return this.requests.filter((r) => r.method === method && r.path === path);

@@ -100,14 +100,29 @@ function setup(
   const notifications = {
     sendEmailBestEffort: vi.fn().mockResolvedValue(undefined),
   };
+  // Phase 7: risk / abuse rules
+  const risk = {
+    recordSignIn: vi.fn().mockResolvedValue(undefined),
+    recordRefreshReuse: vi.fn().mockResolvedValue(undefined),
+  };
   const service = new RefreshTokenService(
     prisma as unknown as PrismaService,
     accessTokens as unknown as AccessTokenService,
     policies as unknown as PoliciesService,
     audit as unknown as AuditService,
     notifications as unknown as NotificationsService,
+    risk as never,
   );
-  return { service, prisma, tx, accessTokens, policies, audit, notifications };
+  return {
+    service,
+    prisma,
+    tx,
+    accessTokens,
+    policies,
+    audit,
+    notifications,
+    risk,
+  };
 }
 
 type Ctx = ReturnType<typeof setup>;
@@ -262,6 +277,8 @@ describe('RefreshTokenService', () => {
       c.prisma.refreshToken.findUnique.mockResolvedValue(makeRow(raw));
 
       const pair = await c.service.rotate(raw, 'dev-1', CTX);
+      // Phase 7: a refresh is a sign-in for the impossible-travel rule.
+      expect(c.risk.recordSignIn).toHaveBeenCalledWith('user-1', CTX, 'refresh');
 
       expect(c.prisma.refreshToken.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({ where: { tokenHash: sha256(raw) } }),
@@ -410,6 +427,12 @@ describe('RefreshTokenService', () => {
           at: NOW.toISOString(),
         },
       );
+      // Phase 7: superadmins are alerted too (rate-limited in RiskService).
+      expect(c.risk.recordRefreshReuse).toHaveBeenCalledWith(
+        'user-1',
+        CTX,
+        'fam-1',
+      );
       expectNoRotation(c);
     });
 
@@ -428,6 +451,7 @@ describe('RefreshTokenService', () => {
         expect.objectContaining({ eventType: AuditEvent.TOKEN_REUSE_DETECTED }),
       );
       expect(c.notifications.sendEmailBestEffort).not.toHaveBeenCalled();
+      expect(c.risk.recordRefreshReuse).not.toHaveBeenCalled();
     });
 
     it.each([

@@ -111,7 +111,7 @@ describe('AccessTokenGuard', () => {
 
   it.each([
     ['device not found', null],
-    ['device revoked', activeDevice({ status: 'revoked' })],
+    ["another user's revoked device", activeDevice({ status: 'revoked', userId: '01900000-0000-7000-8000-000000000999' })],
     [
       'device belongs to another user',
       activeDevice({ userId: '01900000-0000-7000-8000-000000000999' }),
@@ -125,6 +125,32 @@ describe('AccessTokenGuard', () => {
       'This session is no longer valid. Sign in again.',
     );
     expect(req.auth).toBeUndefined();
+  });
+
+  it('Phase 5: own device revoked -> 401 DEVICE_REVOKED with the wipe signal', async () => {
+    const { guard, req, context } = setup(
+      `Bearer ${TOKEN}`,
+      activeDevice({ status: 'revoked' }),
+    );
+    const error = (await guard
+      .canActivate(context)
+      .catch((e: unknown) => e)) as ApiError;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.getStatus()).toBe(401);
+    expect(error.code).toBe(ErrorCode.DEVICE_REVOKED);
+    expect(error.details).toEqual({ wipe: true });
+    expect(req.auth).toBeUndefined();
+  });
+
+  it('Phase 5: revoked device of a disabled user -> still DEVICE_REVOKED (wipe)', async () => {
+    const { guard, context } = setup(
+      `Bearer ${TOKEN}`,
+      activeDevice({ status: 'revoked' }, { status: 'disabled' }),
+    );
+    const error = (await guard
+      .canActivate(context)
+      .catch((e: unknown) => e)) as ApiError;
+    expect(error.code).toBe(ErrorCode.DEVICE_REVOKED);
   });
 
   it('propagates database errors (mapped to 503 by the filter)', async () => {

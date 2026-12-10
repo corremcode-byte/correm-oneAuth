@@ -17,12 +17,26 @@ export const STORAGE_KEYS = {
   vaultKey: 'oneauth.vault.key.v1',
   /** Phase 4: last push token sent to the server ("provider:token"). */
   pushToken: 'oneauth.session.push_token',
+  /** Phase 5: base64 random backup key (BK) while backup is on (doc 4.7). */
+  backupKey: 'oneauth.backup.key.v1',
+  /** Phase 5: backup settings JSON (wrapped key, KDF params, last version). No passphrase. */
+  backupState: 'oneauth.backup.state.v1',
+  /** Phase 7: this device's server-side attestation result ("passed", "failed", ...). */
+  integrityStatus: 'oneauth.session.integrity_status',
 } as const;
 
+/**
+ * Cleared on sign-out / revoked device. The backup key belongs to the
+ * account: a different account signing in on this phone must not upload
+ * with it. After signing in again, restoring the backup turns it back on.
+ */
 const SESSION_KEYS = [
   STORAGE_KEYS.refreshToken,
   STORAGE_KEYS.deviceId,
   STORAGE_KEYS.pushToken,
+  STORAGE_KEYS.backupKey,
+  STORAGE_KEYS.backupState,
+  STORAGE_KEYS.integrityStatus,
 ];
 
 export interface KeyValueBackend {
@@ -98,6 +112,40 @@ export class SecureStorage {
 
   setSentPushToken(value: string): Promise<void> {
     return this.set(STORAGE_KEYS.pushToken, value);
+  }
+
+  /** Phase 5: backup key (base64) — kept only while backup is on. */
+  getBackupKey(): Promise<string | null> {
+    return this.get(STORAGE_KEYS.backupKey);
+  }
+
+  setBackupKey(base64Key: string): Promise<void> {
+    return this.set(STORAGE_KEYS.backupKey, base64Key);
+  }
+
+  getBackupState(): Promise<string | null> {
+    return this.get(STORAGE_KEYS.backupState);
+  }
+
+  setBackupState(json: string): Promise<void> {
+    return this.set(STORAGE_KEYS.backupState, json);
+  }
+
+  /** Phase 7: attestation result the server stored for this device. */
+  getIntegrityStatus(): Promise<string | null> {
+    return this.get(STORAGE_KEYS.integrityStatus);
+  }
+
+  setIntegrityStatus(status: string): Promise<void> {
+    return this.set(STORAGE_KEYS.integrityStatus, status);
+  }
+
+  /** Turns backup off on this phone (the server copy is deleted separately). */
+  async clearBackup(): Promise<void> {
+    await Promise.all([
+      this.delete(STORAGE_KEYS.backupKey),
+      this.delete(STORAGE_KEYS.backupState),
+    ]);
   }
 
   /** Sign-out / revoked device: drop the session (settings stay). */

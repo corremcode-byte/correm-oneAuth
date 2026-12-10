@@ -179,7 +179,10 @@ describe('DevicesScreen', () => {
       body: { devices: [deviceView(), deviceView({ id: 'other-1', displayName: 'Old Phone', keyHardwareLevel: 'tee' }), deviceView({ id: 'gone', status: 'revoked' })] },
     });
     await render(<DevicesScreen />);
-    expect(await screen.findByText('Test Phone (this phone)')).toBeOnTheScreen();
+    // Phase 5: "This phone" is a badge next to the name.
+    expect(await screen.findByText('Test Phone')).toBeOnTheScreen();
+    expect(screen.getByTestId(`device-current-${DEVICE_ID}`)).toHaveTextContent('This phone');
+    expect(screen.queryByTestId('device-current-other-1')).toBeNull();
     expect(screen.getByText('Old Phone')).toBeOnTheScreen();
     expect(screen.queryByTestId('device-gone')).toBeNull();
     expect(screen.queryByTestId(`device-remove-${DEVICE_ID}`)).toBeNull();
@@ -323,6 +326,29 @@ describe('LockScreen', () => {
     expect(useLockStore.getState().locked).toBe(true);
     await fireEvent.press(screen.getByTestId('lock-unlock'));
     await waitFor(() => expect(useLockStore.getState().locked).toBe(false));
+  });
+
+  it('failed -> "Use PIN" opens the OS prompt pointing to the device credential', async () => {
+    (LocalAuthentication.authenticateAsync as jest.Mock)
+      .mockResolvedValueOnce({ success: false, error: 'authentication_failed' })
+      .mockResolvedValueOnce({ success: true });
+    await render(<LockScreen />);
+    expect(await screen.findByTestId('lock-message')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('lock-use-pin'));
+    await waitFor(() => expect(useLockStore.getState().locked).toBe(false));
+    expect(LocalAuthentication.authenticateAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        disableDeviceFallback: false,
+        promptDescription: expect.stringContaining('Use PIN'),
+        fallbackLabel: 'Use Passcode',
+      }),
+    );
+  });
+
+  it('no "Use PIN" before a failed attempt', async () => {
+    (LocalAuthentication.authenticateAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+    await render(<LockScreen />);
+    expect(screen.queryByTestId('lock-use-pin')).toBeNull();
   });
 
   it('lockout -> explains', async () => {

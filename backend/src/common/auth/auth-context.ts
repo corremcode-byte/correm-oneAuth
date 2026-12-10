@@ -14,8 +14,23 @@ export interface AuthContext {
   tokenId: string;
 }
 
+/** Phase 6: the web admin session behind `auth` (set by AdminSessionGuard). */
+export interface AdminSessionContext {
+  id: string;
+  userId: string;
+  email: string;
+  name: string | null;
+  approvedByDeviceId: string | null;
+  authMethod: string;
+  createdAt: Date;
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
+  reauthenticatedAt: Date | null;
+}
+
 export interface AuthenticatedRequest extends Request {
   auth?: AuthContext;
+  adminSession?: AdminSessionContext;
 }
 
 /** Controller parameter: `@CurrentAuth() auth: AuthContext`. */

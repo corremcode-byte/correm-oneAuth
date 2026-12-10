@@ -459,6 +459,29 @@ export class ChallengesService {
     return { status: effectiveStatus(challenge) };
   }
 
+  /** Phase 6: raw challenge by the requester's poll token (web admin login). */
+  async findByPollToken(pollToken: string): Promise<Challenge | null> {
+    return this.store.findByPollToken(pollToken);
+  }
+
+  /**
+   * Phase 6: true exactly once per approved challenge (the admin session or
+   * the re-approval is granted once). Same single-use flag as the
+   * registration ticket.
+   */
+  async claimIssued(userId: string, id: string): Promise<boolean> {
+    return this.store.markTicketIssued(userId, id);
+  }
+
+  /** Phase 6: ends a still-open challenge (admin fallback took over). */
+  async finishOpen(
+    userId: string,
+    id: string,
+    status: 'cancelled',
+  ): Promise<boolean> {
+    return this.store.finish(userId, id, status, Date.now());
+  }
+
   /** Raw challenge for in-process callers (admin login polling, Phase 6). */
   async getResult(userId: string, id: string): Promise<Challenge | null> {
     return this.store.get(userId, id);

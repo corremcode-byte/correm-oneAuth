@@ -64,7 +64,12 @@ export type SessionEndReason =
   /** Device key invalidated (biometric enrolment changed). */
   | 'key_invalidated'
   /** Nothing to refresh with (no refresh token / device id). */
-  | 'signed_out';
+  | 'signed_out'
+  /**
+   * Phase 5: the server says THIS phone was removed (401 DEVICE_REVOKED,
+   * details.wipe). The app erases its local data (doc 4.8 wipe-on-reconnect).
+   */
+  | 'device_revoked';
 
 export interface ApiClientEvents {
   onSessionEnded?(reason: SessionEndReason, error: Error): void;
@@ -305,6 +310,11 @@ export class ApiClient {
     if (response.ok) return this.parseSuccess(response, options);
 
     const error = await toHttpError(response, this.now());
+    if (error.status === 401 && error.code === ErrorCode.DEVICE_REVOKED) {
+      // Any call (bearer or signed refresh) can learn that the phone was removed.
+      this.endSession('device_revoked', error);
+      throw error;
+    }
     if (error.status === 426 || error.code === ErrorCode.APP_UPDATE_REQUIRED) {
       this.options.events?.onUpdateRequired?.(error);
     }

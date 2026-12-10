@@ -40,11 +40,48 @@ export const AuditEvent = {
   RECOVERY_CODES_GENERATED: 'recovery.codes_generated',
   RECOVERY_CODE_USED: 'recovery.code_used',
   RECOVERY_FAILED: 'recovery.failed',
+  // Phase 5 (doc 8.2 / 9.8: audit every backup upload and download)
+  BACKUP_UPLOADED: 'backup.uploaded',
+  BACKUP_DOWNLOADED: 'backup.downloaded',
+  BACKUP_RESTORED: 'backup.restored',
+  BACKUP_DELETED: 'backup.deleted',
+  BACKUP_PRUNED: 'backup.pruned',
+  DEVICE_RENAMED: 'device.renamed',
+  RECOVERY_REQUESTED: 'recovery.requested',
+  RECOVERY_REQUEST_APPROVED: 'recovery.request_approved',
+  RECOVERY_REQUEST_REJECTED: 'recovery.request_rejected',
+  RECOVERY_REQUEST_CANCELLED: 'recovery.request_cancelled',
+  RECOVERY_REQUEST_EXPIRED: 'recovery.request_expired',
+  RECOVERY_REQUEST_COMPLETED: 'recovery.request_completed',
+  ADMIN_DEVICE_REVOKED: 'admin.device.revoked',
   ADMIN_USER_INVITED: 'admin.user.invited',
   ADMIN_USER_DISABLED: 'admin.user.disabled',
   ADMIN_USER_ENABLED: 'admin.user.enabled',
   ADMIN_USER_UNLOCKED: 'admin.user.unlocked',
+  // Phase 6: web admin console (doc 9.9)
+  ADMIN_LOGIN_FAILURE: 'admin.login.failure',
+  ADMIN_LOGIN_APPROVAL_REQUESTED: 'admin.login.approval_requested',
+  ADMIN_LOGIN_SUCCESS: 'admin.login.success',
+  ADMIN_LOGIN_FALLBACK_STARTED: 'admin.login.fallback_started',
+  ADMIN_LOGIN_FALLBACK_FAILED: 'admin.login.fallback_failed',
+  ADMIN_LOGOUT: 'admin.logout',
+  ADMIN_SESSION_EXPIRED: 'admin.session.expired',
+  ADMIN_SESSION_REVOKED: 'admin.session.revoked',
+  ADMIN_REAUTH_REQUESTED: 'admin.reauth.requested',
+  ADMIN_REAUTH_APPROVED: 'admin.reauth.approved',
+  ADMIN_CSRF_REJECTED: 'admin.csrf.rejected',
+  ADMIN_USER_FORCE_SIGNOUT: 'admin.user.force_signout',
+  ADMIN_POLICY_UPDATED: 'admin.policy.updated',
+  ADMIN_AUDIT_EXPORTED: 'admin.audit.exported',
   SIGNING_KEY_ROTATED: 'key.signing_rotated',
+  // Phase 7: attestation + risk / abuse rules (doc 9.5 / 9.x)
+  DEVICE_ATTESTATION_CHECKED: 'device.attestation_checked',
+  RISK_ALERT: 'risk.alert',
+  RISK_LOCK_APPLIED: 'risk.lock_applied',
+  /** Final phase: enforce mode refused a sensitive action from a device whose attestation failed. */
+  DEVICE_INTEGRITY_BLOCKED: 'device.integrity_blocked',
+  /** Final phase: iOS App Attest assertion on a device-signed request. */
+  DEVICE_APP_ASSERTION_FAILED: 'device.app_assertion_failed',
 } as const;
 
 export type AuditEventType = (typeof AuditEvent)[keyof typeof AuditEvent];

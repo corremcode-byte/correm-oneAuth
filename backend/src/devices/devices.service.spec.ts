@@ -556,12 +556,15 @@ describe('DevicesService.register', () => {
       );
       expectFailureAudit(s, 'attestation_failed');
       expect(s.tickets.consume).not.toHaveBeenCalled();
-      expect(s.attestation.verify).toHaveBeenCalledWith({
-        platform: 'android',
-        attestation: 'token',
-        nonce: NONCE,
-        mode: 'enforce',
-      });
+      // Phase 7 adds keyHardwareLevel + publicKeySpki to the verifier input.
+      expect(s.attestation.verify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platform: 'android',
+          attestation: 'token',
+          nonce: NONCE,
+          mode: 'enforce',
+        }),
+      );
     });
 
     it('enforce + passed but a software key -> 403 ATTESTATION_FAILED', async () => {
@@ -601,6 +604,97 @@ describe('DevicesService.register', () => {
         ctx,
       );
       expect(result.device.attestationStatus).toBe('unverified');
+    });
+
+    it('Phase 7: uses verifyDetailed, forwards the evidence and audits the verdict', async () => {
+      const s = setup({ policy: { attestationMode: 'monitor' } });
+      const verifyDetailed = vi.fn().mockResolvedValue({
+        outcome: 'failed',
+        reasons: ['key_attestation:challenge_mismatch'],
+        checks: { keyAttestation: { status: 'failed' } },
+      });
+      Object.assign(s.attestation, { verifyDetailed });
+      const result = await s.service.register(
+        baseInput({ attestation: 'pi-token', keyAttestationChain: ['Y2VydA=='] }),
+        ctx,
+      );
+      // monitor never blocks
+      expect(result.device.attestationStatus).toBe('failed');
+      expect(s.attestation.verify).not.toHaveBeenCalled();
+      expect(verifyDetailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attestation: 'pi-token',
+          keyAttestationChain: ['Y2VydA=='],
+          keyHardwareLevel: 'strongbox',
+          publicKeySpki: expect.any(String),
+        }),
+      );
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.DEVICE_ATTESTATION_CHECKED,
+          result: 'failure',
+          metadata: expect.objectContaining({
+            mode: 'monitor',
+            outcome: 'failed',
+            reasons: ['key_attestation:challenge_mismatch'],
+          }),
+        }),
+      );
+    });
+
+    it('Phase 7: stores the App Attest key (counter 0) only when attestation passed', async () => {
+      const s = setup({ policy: { attestationMode: 'enforce' } });
+      Object.assign(s.attestation, {
+        verifyDetailed: vi.fn().mockResolvedValue({
+          outcome: 'passed',
+          reasons: [],
+          checks: {},
+          appAttestPublicKey: 'cHVibGljLWtleQ==',
+        }),
+      });
+      await s.service.register(
+        baseInput({ platform: 'ios', keyHardwareLevel: 'secure_enclave' }),
+        ctx,
+      );
+      expect(s.tx.device.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          appAttestPublicKey: 'cHVibGljLWtleQ==',
+          appAttestCounter: 0,
+        }),
+      });
+    });
+
+    it('Phase 7: off mode does not audit an attestation verdict', async () => {
+      const s = setup({ policy: { attestationMode: 'off' } });
+      await s.service.register(baseInput(), ctx);
+      expect(s.audit.record).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.DEVICE_ATTESTATION_CHECKED,
+        }),
+      );
+    });
+
+    it('Phase 7: reports the registration to the risk rules', async () => {
+      const s = setup();
+      const risk = { recordDeviceRegistered: vi.fn() };
+      const service = new DevicesService(
+        s.prisma as never,
+        s.tickets as never,
+        s.policies as never,
+        s.refreshTokens as never,
+        s.accessTokens as never,
+        s.recoveryCodes as never,
+        s.audit as never,
+        s.notifications as never,
+        s.attestation,
+        risk as never,
+      );
+      const result = await service.register(baseInput(), ctx);
+      expect(risk.recordDeviceRegistered).toHaveBeenCalledWith(
+        USER_ID,
+        result.device.id,
+        ctx,
+      );
     });
 
     it('off -> stored as not_checked whatever the verifier says', async () => {
@@ -952,5 +1046,225 @@ describe('DevicesService.updatePushToken (Phase 4)', () => {
     );
     expect(s.tx.device.update).not.toHaveBeenCalled();
     expect(s.audit.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('DevicesService - Phase 5', () => {
+  const OTHER_ID = '0193a1b2-0000-7000-8000-0000000000bb';
+  const ADMIN_ID = '0193a1b2-0000-7000-8000-0000000000ad';
+
+  function deviceRow(over: Record<string, unknown> = {}) {
+    return {
+      id: OTHER_ID,
+      userId: USER_ID,
+      platform: 'android',
+      model: 'Pixel 7',
+      osVersion: '14',
+      appVersion: '1.0.0',
+      displayName: 'Old phone',
+      publicKey: SPKI,
+      keyHardwareLevel: 'tee',
+      pushProvider: null,
+      pushToken: null,
+      attestationStatus: 'not_checked',
+      attestedAt: null,
+      lastSeenAt: NOW,
+      status: 'active',
+      revokedAt: null,
+      revokeReason: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      ...over,
+    };
+  }
+
+  it('toDeviceView marks the current device and exposes the revoke reason', () => {
+    const view = toDeviceView(
+      deviceRow({ status: 'revoked', revokeReason: 'admin_revoked' }) as never,
+      OTHER_ID,
+    );
+    expect(view.isCurrent).toBe(true);
+    expect(view.revokeReason).toBe('admin_revoked');
+    expect(toDeviceView(deviceRow() as never).isCurrent).toBe(false);
+  });
+
+  it('list(userId, current) flags only the calling device', async () => {
+    const s = setup();
+    s.prisma.device.findMany.mockResolvedValue([
+      deviceRow(),
+      deviceRow({ id: NEW_DEVICE_ID }),
+    ]);
+    const views = await s.service.list(USER_ID, NEW_DEVICE_ID);
+    expect(views.map((v) => v.isCurrent)).toEqual([false, true]);
+  });
+
+  describe('rename', () => {
+    function withUpdate(s: ReturnType<typeof setup>, rows: unknown[]) {
+      const updateManyAndReturn = vi.fn().mockResolvedValue(rows);
+      (s.prisma.device as Record<string, unknown>).updateManyAndReturn =
+        updateManyAndReturn;
+      return updateManyAndReturn;
+    }
+
+    it('renames my active device, audited (no name in the audit)', async () => {
+      const s = setup();
+      const update = withUpdate(s, [deviceRow({ displayName: 'Work phone' })]);
+      const view = await s.service.rename(
+        USER_ID,
+        OTHER_ID,
+        'Work phone',
+        NEW_DEVICE_ID,
+        ctx,
+      );
+      expect(view.displayName).toBe('Work phone');
+      expect(update).toHaveBeenCalledWith({
+        where: { id: OTHER_ID, userId: USER_ID, status: 'active' },
+        data: { displayName: 'Work phone' },
+      });
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.DEVICE_RENAMED,
+          targetId: OTHER_ID,
+          deviceId: NEW_DEVICE_ID,
+          metadata: { self: false },
+        }),
+      );
+      expect(JSON.stringify(s.audit.record.mock.calls)).not.toContain(
+        'Work phone',
+      );
+    });
+
+    it("someone else's / revoked / unknown device -> 404, nothing audited", async () => {
+      const s = setup();
+      withUpdate(s, []);
+      await expectApiError(
+        s.service.rename(USER_ID, OTHER_ID, 'x', NEW_DEVICE_ID, ctx),
+        404,
+        ErrorCode.NOT_FOUND,
+      );
+      expect(s.audit.record).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('admin', () => {
+    function adminSetup(device: unknown, userExists = true) {
+      const s = setup();
+      const prisma = s.prisma as Record<string, unknown>;
+      (prisma.device as Record<string, unknown>).findUnique = vi
+        .fn()
+        .mockResolvedValue(device);
+      prisma.user = {
+        findUnique: vi
+          .fn()
+          .mockResolvedValue(userExists ? { id: USER_ID } : null),
+      };
+      s.tx.device.update.mockResolvedValue(
+        deviceRow({ status: 'revoked', revokedAt: NOW, revokeReason: 'admin_revoked' }),
+      );
+      return s;
+    }
+
+    it('listForAdmin: unknown user -> 404; otherwise every device (no current flag)', async () => {
+      const missing = adminSetup(null, false);
+      await expectApiError(
+        missing.service.listForAdmin(USER_ID),
+        404,
+        ErrorCode.NOT_FOUND,
+      );
+      const s = adminSetup(null);
+      s.prisma.device.findMany.mockResolvedValue([deviceRow()]);
+      const views = await s.service.listForAdmin(USER_ID);
+      expect(views).toHaveLength(1);
+      expect(views[0]?.isCurrent).toBe(false);
+    });
+
+    it('adminRevoke: device + tokens off in one transaction, audited as admin, user emailed', async () => {
+      const s = adminSetup(
+        deviceRow({ user: { email: 'alice@example.com' } }),
+      );
+      const view = await s.service.adminRevoke(ADMIN_ID, OTHER_ID, 'lost', ctx);
+      expect(view.status).toBe('revoked');
+      expect(view.revokeReason).toBe('admin_revoked');
+      expect(s.tx.device.update).toHaveBeenCalledWith({
+        where: { id: OTHER_ID },
+        data: expect.objectContaining({
+          status: 'revoked',
+          revokeReason: 'admin_revoked',
+          pushToken: null,
+          pushProvider: null,
+        }),
+      });
+      expect(s.refreshTokens.revokeForDevice).toHaveBeenCalledWith(
+        OTHER_ID,
+        'device_revoked',
+        s.tx,
+      );
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.ADMIN_DEVICE_REVOKED,
+          actorType: 'admin',
+          actorId: ADMIN_ID,
+          targetId: OTHER_ID,
+          metadata: { userId: USER_ID, reasonGiven: true },
+        }),
+      );
+      expect(s.notifications.sendEmailBestEffort).toHaveBeenCalledWith(
+        'alice@example.com',
+        'device_revoked_admin',
+        expect.objectContaining({ deviceName: 'Old phone' }),
+      );
+    });
+
+    it('adminRevoke: already revoked -> idempotent, nothing written; unknown -> 404', async () => {
+      const s = adminSetup(
+        deviceRow({ status: 'revoked', user: { email: 'a@b.co' } }),
+      );
+      expect((await s.service.adminRevoke(ADMIN_ID, OTHER_ID, undefined, ctx)).status).toBe('revoked');
+      expect(s.tx.device.update).not.toHaveBeenCalled();
+      expect(s.notifications.sendEmailBestEffort).not.toHaveBeenCalled();
+      const missing = adminSetup(null);
+      await expectApiError(
+        missing.service.adminRevoke(ADMIN_ID, OTHER_ID, undefined, ctx),
+        404,
+        ErrorCode.NOT_FOUND,
+      );
+    });
+  });
+
+  describe('recovery registration (doc 4.8)', () => {
+    it.each([
+      [undefined, 'recovery_code'],
+      ['assisted', 'assisted'],
+    ] as const)(
+      'recoveryMethod %s -> recovery_completed email with method %s and the revoked count',
+      async (method, expected) => {
+        const s = setup({
+          ticket: {
+            userId: USER_ID,
+            nonce: NONCE,
+            purpose: 'recovery',
+            ...(method ? { recoveryMethod: method } : {}),
+          },
+          others: [{ id: OTHER_ID }, { id: 'x' }],
+          activeCount: 2,
+        });
+        await s.service.register(baseInput(), ctx);
+        expect(s.notifications.sendEmailBestEffort).toHaveBeenCalledWith(
+          'alice@example.com',
+          'recovery_completed',
+          expect.objectContaining({ revokedDevices: 2, method: expected }),
+        );
+      },
+    );
+
+    it('a normal first device gets no recovery email', async () => {
+      const s = setup();
+      await s.service.register(baseInput(), ctx);
+      expect(s.notifications.sendEmailBestEffort).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'recovery_completed',
+        expect.anything(),
+      );
+    });
   });
 });

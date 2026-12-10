@@ -5,10 +5,13 @@ import {
   DEFAULT_POLICIES,
   lockoutPolicySchema,
   minAppVersionSchema,
+  recoveryPolicySchema,
   parseJsonPolicy,
+  riskPolicySchema,
   passwordPolicySchema,
   type SecurityPolicies,
   sessionPolicySchema,
+  type UpdatePoliciesInput,
 } from './policy.schema.js';
 
 const CACHE_MS = 30_000;
@@ -45,6 +48,11 @@ export class PoliciesService {
       const lockout = parseJsonPolicy(lockoutPolicySchema, row.lockoutPolicy);
       const session = parseJsonPolicy(sessionPolicySchema, row.sessionPolicy);
       const minApp = parseJsonPolicy(minAppVersionSchema, row.minAppVersion);
+      const recovery = parseJsonPolicy(
+        recoveryPolicySchema,
+        row.recoveryPolicy,
+      );
+      const risk = parseJsonPolicy(riskPolicySchema, row.riskPolicy);
       const domains = parseJsonPolicy(
         allowedDomainsSchema,
         row.allowedEmailDomains,
@@ -55,6 +63,8 @@ export class PoliciesService {
         session,
         minApp,
         domains,
+        recovery,
+        risk,
       })) {
         if (!part.valid)
           this.logger.warn(
@@ -73,10 +83,48 @@ export class PoliciesService {
         lockoutPolicy: lockout.value,
         sessionPolicy: session.value,
         minAppVersion: minApp.value,
+        recoveryPolicy: recovery.value,
+        riskPolicy: risk.value,
       };
     }
     this.cache = { value, expiresAt: now + CACHE_MS };
     return value;
+  }
+
+  /**
+   * Phase 6: writes the whole policy (validated by updatePoliciesSchema) and
+   * returns the previous and the new value. The caller audits the change.
+   */
+  async save(
+    input: UpdatePoliciesInput,
+    updatedBy: string,
+  ): Promise<{ before: SecurityPolicies; after: SecurityPolicies }> {
+    this.invalidate();
+    const before = await this.get();
+    const data = {
+      selfSignup: input.selfSignup,
+      allowedEmailDomains: input.allowedEmailDomains,
+      maxDevices: input.maxDevices,
+      attestationMode: input.attestationMode,
+      passwordPolicy: input.passwordPolicy,
+      lockoutPolicy: input.lockoutPolicy,
+      sessionPolicy: input.sessionPolicy,
+      minAppVersion: input.minAppVersion,
+      recoveryPolicy: input.recoveryPolicy,
+      // Phase 7: omitted by older clients -> keep the stored value.
+      riskPolicy: input.riskPolicy ?? before.riskPolicy,
+      updatedBy,
+    };
+    if (before.id) {
+      await this.prisma.securityPolicy.update({
+        where: { id: before.id },
+        data,
+      });
+    } else {
+      await this.prisma.securityPolicy.create({ data });
+    }
+    this.invalidate();
+    return { before, after: await this.get() };
   }
 
   /** Drops the cache (after an admin edits the policy, and in tests). */

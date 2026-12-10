@@ -7,6 +7,8 @@ import {
   parseJsonPolicy,
   passwordPolicySchema,
   sessionPolicySchema,
+  riskPolicySchema,
+  updatePoliciesSchema,
 } from './policy.schema.js';
 
 describe('DEFAULT_POLICIES', () => {
@@ -33,9 +35,50 @@ describe('DEFAULT_POLICIES', () => {
         refreshIdleDays: 30,
         refreshAbsoluteDays: 180,
         refreshReuseGraceSeconds: 10,
+        adminIdleMinutes: 15,
+        adminAbsoluteHours: 12,
       },
       minAppVersion: { android: '0.0.0', ios: '0.0.0' },
+      recoveryPolicy: {
+        assistedDelayHours: 24,
+        requestTtlHours: 168,
+        ticketTtlHours: 48,
+      },
+      riskPolicy: {
+        enabled: true,
+        denialAlertThreshold: 5,
+        denialWindowMinutes: 60,
+        deviceBurstThreshold: 3,
+        deviceBurstWindowMinutes: 1_440,
+        impossibleTravelEnabled: true,
+        impossibleTravelWindowMinutes: 60,
+        stuffingAccountsPerIp: 10,
+        stuffingIpsPerAccount: 10,
+        stuffingWindowMinutes: 15,
+        stuffingLockMinutes: 30,
+        alertEmailEnabled: true,
+        alertEmailIntervalMinutes: 30,
+      },
     });
+  });
+});
+
+describe('Phase 7: riskPolicySchema', () => {
+  it('fills missing fields with defaults', () => {
+    expect(riskPolicySchema.parse({ stuffingLockMinutes: 5 })).toEqual({
+      ...DEFAULT_POLICIES.riskPolicy,
+      stuffingLockMinutes: 5,
+    });
+  });
+
+  it.each([
+    ['threshold below 2', { denialAlertThreshold: 1 }],
+    ['stuffing per IP below 3', { stuffingAccountsPerIp: 2 }],
+    ['lock 0 minutes', { stuffingLockMinutes: 0 }],
+    ['window of a week for travel', { impossibleTravelWindowMinutes: 10_080 }],
+    ['not a boolean', { enabled: 'yes' }],
+  ])('rejects %s', (_label, value) => {
+    expect(riskPolicySchema.safeParse(value).success).toBe(false);
   });
 });
 
@@ -244,5 +287,116 @@ describe('compareVersions', () => {
 
   it('ignores parts after PATCH', () => {
     expect(compareVersions('1.2.3.9', '1.2.3')).toBe(0);
+  });
+});
+
+describe('Phase 6: updatePoliciesSchema (PUT /admin/policies)', () => {
+  const valid = {
+    selfSignup: true,
+    allowedEmailDomains: ['correm.com', 'correm-labs.com'],
+    maxDevices: 3,
+    attestationMode: 'monitor',
+    passwordPolicy: { minLength: 14, maxLength: 128, blocklist: true },
+    lockoutPolicy: lockoutPolicySchema.parse({}),
+    sessionPolicy: sessionPolicySchema.parse({}),
+    minAppVersion: { android: '1.2.0', ios: '1.2.0' },
+    recoveryPolicy: {
+      assistedDelayHours: 24,
+      requestTtlHours: 168,
+      ticketTtlHours: 48,
+    },
+  };
+
+  it('Phase 7: riskPolicy is optional, strict when present', () => {
+    expect(updatePoliciesSchema.parse(valid).riskPolicy).toBeUndefined();
+    expect(
+      updatePoliciesSchema.parse({
+        ...valid,
+        riskPolicy: { ...riskPolicySchema.parse({}), stuffingLockMinutes: 60 },
+      }).riskPolicy?.stuffingLockMinutes,
+    ).toBe(60);
+    expect(
+      updatePoliciesSchema.safeParse({
+        ...valid,
+        riskPolicy: { ...riskPolicySchema.parse({}), extra: 1 },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a full, valid policy (domains are lower-cased)', () => {
+    const parsed = updatePoliciesSchema.parse({
+      ...valid,
+      allowedEmailDomains: ['Correm.COM'],
+    });
+    expect(parsed.allowedEmailDomains).toEqual(['correm.com']);
+  });
+
+  it.each([
+    ['unknown top-level key', { extra: 1 }],
+    [
+      'unknown nested key',
+      { passwordPolicy: { ...valid.passwordPolicy, special: true } },
+    ],
+    ['missing group', { lockoutPolicy: undefined }],
+    ['maxDevices 0', { maxDevices: 0 }],
+    ['maxDevices 11', { maxDevices: 11 }],
+    ['attestation "strict"', { attestationMode: 'strict' }],
+    ['bad domain', { allowedEmailDomains: ['not a domain'] }],
+    ['repeated domain', { allowedEmailDomains: ['a.com', 'A.com'] }],
+    [
+      '51 domains',
+      {
+        allowedEmailDomains: Array.from({ length: 51 }, (_, i) => `d${i}.com`),
+      },
+    ],
+    [
+      'maxLength 63',
+      { passwordPolicy: { minLength: 14, maxLength: 63, blocklist: true } },
+    ],
+    [
+      'password min 7',
+      { passwordPolicy: { ...valid.passwordPolicy, minLength: 7 } },
+    ],
+    [
+      'baseLock > maxLock',
+      {
+        lockoutPolicy: {
+          ...valid.lockoutPolicy,
+          baseLockSeconds: 3600,
+          maxLockSeconds: 600,
+        },
+      },
+    ],
+    [
+      'refresh idle > absolute',
+      {
+        sessionPolicy: {
+          ...valid.sessionPolicy,
+          refreshIdleDays: 90,
+          refreshAbsoluteDays: 30,
+        },
+      },
+    ],
+    [
+      'admin idle 16 min (NIST AAL3 max 15)',
+      { sessionPolicy: { ...valid.sessionPolicy, adminIdleMinutes: 16 } },
+    ],
+    [
+      'admin absolute 13 h (max 12)',
+      { sessionPolicy: { ...valid.sessionPolicy, adminAbsoluteHours: 13 } },
+    ],
+    [
+      'admin idle 4 min',
+      { sessionPolicy: { ...valid.sessionPolicy, adminIdleMinutes: 4 } },
+    ],
+    [
+      'bad min app version',
+      { minAppVersion: { android: '1.2', ios: '1.2.0' } },
+    ],
+    ['string number', { maxDevices: '3' }],
+  ])('rejects %s', (_label, patch) => {
+    expect(updatePoliciesSchema.safeParse({ ...valid, ...patch }).success).toBe(
+      false,
+    );
   });
 });

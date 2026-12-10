@@ -19,6 +19,8 @@ export interface RegistrationTicket {
   userId: string;
   nonce: string;
   purpose: TicketPurpose;
+  /** Phase 5, purpose "recovery" only: how the user proved the recovery. */
+  recoveryMethod?: 'recovery_code' | 'assisted';
 }
 
 export interface IssuedTicket {
@@ -50,10 +52,14 @@ export class RegistrationTicketService {
     return `regticket:${sha256(ticket)}`;
   }
 
-  async issue(userId: string, purpose: TicketPurpose): Promise<IssuedTicket> {
+  async issue(
+    userId: string,
+    purpose: TicketPurpose,
+    extra: Pick<RegistrationTicket, 'recoveryMethod'> = {},
+  ): Promise<IssuedTicket> {
     const registrationTicket = randomToken(32);
     const nonce = randomToken(32);
-    const value: RegistrationTicket = { userId, nonce, purpose };
+    const value: RegistrationTicket = { userId, nonce, purpose, ...extra };
     try {
       await this.redis.set(
         this.key(registrationTicket),

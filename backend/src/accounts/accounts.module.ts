@@ -4,6 +4,7 @@ import { CredentialsModule } from '../credentials/credentials.module.js';
 import { DevicesModule } from '../devices/devices.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { PoliciesModule } from '../policies/policies.module.js';
+import { AssistedRecoveryModule } from '../recovery/assisted-recovery.module.js';
 import { RecoveryModule } from '../recovery/recovery.module.js';
 import { TokensModule } from '../tokens/tokens.module.js';
 import { ActionTokensService } from './action-tokens.service.js';
@@ -23,6 +24,7 @@ import { PasswordService } from './password.service.js';
     NotificationsModule,
     PoliciesModule,
     RecoveryModule,
+    AssistedRecoveryModule,
     TokensModule,
   ],
   controllers: [AuthController, MeController],
@@ -33,6 +35,6 @@ import { PasswordService } from './password.service.js';
     LockoutService,
     ActionTokensService,
   ],
-  exports: [ActionTokensService, LockoutService],
+  exports: [ActionTokensService, LockoutService, AuthService, OtpService],
 })
 export class AccountsModule {}

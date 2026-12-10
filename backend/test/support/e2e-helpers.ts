@@ -14,6 +14,7 @@ import { AppModule } from '../../src/app.module.js';
 import { configureApp } from '../../src/app.setup.js';
 import { validateEnv } from '../../src/config/env.schema.js';
 import { PasswordHasher } from '../../src/credentials/password-hasher.service.js';
+import { challengeResponseMessage } from '../../src/challenges/challenge.types.js';
 import {
   registrationMessage,
   signedRequestMessage,
@@ -105,6 +106,9 @@ export async function setPolicy(
     allowedEmailDomains?: string[];
     maxDevices?: number;
     minAppVersion?: { android: string; ios: string };
+    // Phase 7
+    attestationMode?: 'off' | 'monitor' | 'enforce';
+    riskPolicy?: Record<string, number | boolean>;
   },
 ): Promise<void> {
   const prisma = app.get(PrismaService);
@@ -339,4 +343,126 @@ export function refreshRequest(
 
 export function bearer(token: string): { Authorization: string } {
   return { Authorization: `Bearer ${token}` };
+}
+
+// ------------------------------------------------------------- Phase 6 ----
+
+/** The phone answers a challenge (one body signature, doc 4.6). */
+export function approveChallenge(
+  app: NestExpressApplication,
+  device: SignedInDevice,
+  id: string,
+  number: string,
+  decision: 'approve' | 'deny' | 'not_me' = 'approve',
+): request.Test {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const nonce = randomBytes(16).toString('base64url');
+  const signature = signRaw(
+    device.key,
+    challengeResponseMessage(
+      id,
+      decision,
+      decision === 'approve' ? number : '',
+      timestamp,
+      nonce,
+    ),
+  );
+  return request(app.getHttpServer())
+    .post(`/challenges/${id}/response`)
+    .set(bearer(device.accessToken))
+    .set({
+      'X-OneAuth-Device-Id': device.deviceId,
+      'X-OneAuth-Timestamp': timestamp,
+      'X-OneAuth-Nonce': nonce,
+    })
+    .send({
+      decision,
+      ...(decision === 'approve' ? { number } : {}),
+      signature,
+    });
+}
+
+export interface AdminBrowser {
+  /** "Cookie" header value (name=value). */
+  cookie: string;
+  csrfToken: string;
+  sessionId: string;
+  /** Raw Set-Cookie header of the approval response. */
+  setCookie: string;
+}
+
+/** Cookie + CSRF + Origin: what the admin console sends on every request. */
+export function adminHeaders(browser: AdminBrowser): Record<string, string> {
+  return {
+    Cookie: browser.cookie,
+    'X-CSRF-Token': browser.csrfToken,
+    Origin: ALLOWED_ORIGIN,
+  };
+}
+
+/** Full web admin sign-in: password -> phone approves (number) -> cookie. */
+export async function adminLogin(
+  app: NestExpressApplication,
+  phone: SignedInDevice,
+  password: string = STRONG_PASSWORD,
+): Promise<AdminBrowser> {
+  const server = app.getHttpServer();
+  const login = await request(server)
+    .post('/admin/auth/login')
+    .set('Origin', ALLOWED_ORIGIN)
+    .send({ email: phone.email, password });
+  if (login.status !== 200)
+    throw new Error(
+      `admin login failed: ${login.status} ${JSON.stringify(login.body)}`,
+    );
+  const { challengeId, challengeToken, number } = login.body as {
+    challengeId: string;
+    challengeToken: string;
+    number: string;
+  };
+  const answered = await approveChallenge(app, phone, challengeId, number);
+  if (answered.status !== 200)
+    throw new Error(
+      `approval failed: ${answered.status} ${JSON.stringify(answered.body)}`,
+    );
+  const status = await request(server)
+    .get(`/admin/auth/challenge-status/${challengeId}`)
+    .set('X-OneAuth-Challenge-Token', challengeToken);
+  if (status.status !== 200 || status.body.status !== 'approved')
+    throw new Error(
+      `no admin session: ${status.status} ${JSON.stringify(status.body)}`,
+    );
+  const setCookie =
+    ([] as string[]).concat(status.headers['set-cookie'] ?? [])[0] ?? '';
+  return {
+    cookie: setCookie.split(';')[0] ?? '',
+    csrfToken: status.body.session.csrfToken as string,
+    sessionId: status.body.session.session.id as string,
+    setCookie,
+  };
+}
+
+/** Fresh push re-approval for sensitive actions (doc 9.9). */
+export async function adminReauth(
+  app: NestExpressApplication,
+  phone: SignedInDevice,
+  browser: AdminBrowser,
+): Promise<void> {
+  const server = app.getHttpServer();
+  const started = await request(server)
+    .post('/admin/auth/reauth')
+    .set(adminHeaders(browser))
+    .expect(200);
+  await approveChallenge(
+    app,
+    phone,
+    started.body.challengeId,
+    started.body.number,
+  ).expect(200);
+  const status = await request(server)
+    .get(`/admin/auth/reauth/${started.body.challengeId}`)
+    .set(adminHeaders(browser))
+    .expect(200);
+  if (status.body.status !== 'approved')
+    throw new Error(`reauth not approved: ${JSON.stringify(status.body)}`);
 }

@@ -15,6 +15,8 @@ node_modules/
 dist/
 build/
 out/
+# backend `npm run openapi:snapshot` temporary tsc output
+.openapi-build/
 *.tsbuildinfo
 .vite/
 .turbo/
@@ -58,6 +60,10 @@ firebase-adminsdk*.json
 google-services*.json
 credentials.json
 *.credentials.json
+# Phase 6: dev-only software-key "phone" of npm run dev:approve (private key + refresh token)
+.dev-device.json
+# Phase 6: auth state of the admin Playwright suite is never committed
+frontend/e2e/.auth/
 
 # ---------- Logs ----------
 logs/
@@ -141,3 +147,13 @@ tmp/
 .temp/
 .cache/
 .eslintcache
+
+# Dev mail sink output (scripts/dev-mail-sink.mjs): emails with OTPs / invite tokens
+.dev-mail/
+
+# Stitch comparison folders: local only (Playwright screenshots, rewritten on every run, + working notes).
+# Regenerate the screenshots:
+#   admin:  cd frontend && npm run test:e2e:admin
+#   mobile: cd mobile && npm run web:export && STITCH_SCREENSHOTS=1 npx playwright test e2e/stitch-screens.spec.ts
+docs/stitch-compare/
+docs/stitch-compare-mobile/

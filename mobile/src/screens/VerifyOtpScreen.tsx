@@ -6,18 +6,22 @@ import { normaliseOtp, validateOtp } from '../features/forms/validation';
 import { useCountdown } from '../hooks/useCountdown';
 import { services } from '../services/app';
 import { maskEmail, useAuthStore } from '../stores/authStore';
+import { Clock, MailCheck } from 'lucide-react-native';
+import { View } from 'react-native';
 import {
   AppText,
   Button,
   EmptyState,
   ErrorBanner,
   Screen,
-  TextField,
 } from '../ui/components';
+import { OtpBoxes, ScreenHeader } from '../ui/kit';
+import { useTheme } from '../ui/theme';
 import { RESEND_COOLDOWN_SECONDS } from './SignInScreen';
 
 export default function VerifyOtpScreen() {
   const router = useRouter();
+  const t = useTheme();
   const pending = useAuthStore((s) => s.pendingOtp);
   const updateOtp = useAuthStore((s) => s.updateOtp);
   const setPendingRegistration = useAuthStore((s) => s.setPendingRegistration);
@@ -88,25 +92,27 @@ export default function VerifyOtpScreen() {
 
   return (
     <Screen testID="otp-screen">
-      <AppText variant="heading">Check your email</AppText>
-      <AppText variant="muted">
-        We sent a 6-digit code to {maskEmail(pending.email)}.
-        {expiresIn > 0 ? ` It expires in ${formatWait(expiresIn)}.` : ' The code has expired; ask for a new one.'}
-      </AppText>
+      <ScreenHeader
+        icon={<MailCheck size={28} color={t.colors.primary} strokeWidth={1.75} />}
+        title="Check your email"
+        subtitle={`We sent a 6-digit code to ${maskEmail(pending.email)}.`}
+      />
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Clock size={16} color={expiresIn > 0 ? t.colors.textMuted : t.colors.danger} strokeWidth={2} />
+        <AppText variant="small" style={expiresIn > 0 ? undefined : { color: t.colors.danger }} testID="otp-expiry">
+          {expiresIn > 0 ? `It expires in ${formatWait(expiresIn)}.` : 'The code has expired; ask for a new one.'}
+        </AppText>
+      </View>
       <ErrorBanner message={banner} />
       {info ? (
         <AppText accessibilityLiveRegion="polite" testID="otp-info">
           {info}
         </AppText>
       ) : null}
-      <TextField
+      <OtpBoxes
         label="6-digit code"
         value={code}
         onChangeText={(v) => setCode(normaliseOtp(v))}
-        keyboardType="number-pad"
-        textContentType="oneTimeCode"
-        autoComplete="one-time-code"
-        maxLength={6}
         error={fieldError}
         testID="otp-code"
         onSubmitEditing={() => void submit()}

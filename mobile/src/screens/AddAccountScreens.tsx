@@ -1,4 +1,5 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import { KeyRound, Link2, Plus, ScanLine } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
@@ -11,6 +12,7 @@ import { services } from '../services/app';
 import { useVaultStore } from '../stores/vaultStore';
 import { AppText, Button, EmptyState, ErrorBanner, InfoBox, LoadingView, Screen, TextField } from '../ui/components';
 import { IconPicker } from '../ui/otpComponents';
+import { ScreenHeader } from '../ui/kit';
 import { useTheme } from '../ui/theme';
 import { ICONS } from '../vault/icons';
 import { isVaultError } from '../vault/VaultService';
@@ -50,6 +52,7 @@ function useStageAndConfirm() {
 
 export function AddAccountScreen() {
   const router = useRouter();
+  const t = useTheme();
   const ready = useVaultReady();
   const web = isWebPreview();
   if (!ready) {
@@ -61,22 +64,29 @@ export function AddAccountScreen() {
   }
   return (
     <Screen testID="add-account-screen">
-      <AppText variant="heading">Add account</AppText>
-      <AppText variant="muted">
-        Turn on 2-step verification (authenticator app) on the website, then use the QR code or setup key it shows.
-      </AppText>
+      <ScreenHeader
+        icon={<Plus size={28} color={t.colors.primary} strokeWidth={1.75} />}
+        title="Add account"
+        subtitle="Turn on 2-step verification (authenticator app) on the website, then use the QR code or setup key it shows."
+      />
       {web ? (
         <InfoBox testID="add-web-note">
           <AppText>The camera is not used in the web preview. Paste the setup link instead.</AppText>
         </InfoBox>
       ) : (
-        <Button label="Scan QR code" onPress={() => router.push('/add-account/scan')} testID="add-scan" />
+        <Button
+          label="Scan QR code"
+          onPress={() => router.push('/add-account/scan')}
+          testID="add-scan"
+          icon={<ScanLine size={18} color={t.colors.onPrimary} strokeWidth={2} />}
+        />
       )}
       <Button
         label="Enter setup key"
         variant="secondary"
         onPress={() => router.push('/add-account/manual')}
         testID="add-manual"
+        icon={<KeyRound size={18} color={t.colors.primary} strokeWidth={2} />}
       />
       <Button
         label="Paste setup link"
@@ -84,6 +94,7 @@ export function AddAccountScreen() {
         onPress={() => router.push('/add-account/paste')}
         accessibilityHint="For links that start with otpauth://"
         testID="add-paste"
+        icon={<Link2 size={18} color={t.colors.primary} strokeWidth={2} />}
       />
     </Screen>
   );

@@ -1,11 +1,24 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, Post } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { BODY_LIMIT, configureApp } from './app.setup.js';
+import {
+  BODY_LIMIT,
+  backupBodyLimitBytes,
+  configureApp,
+  DEFAULT_BACKUP_MAX_BYTES,
+} from './app.setup.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 
 const ALLOWED_ORIGIN = 'http://localhost:5710';
+
+@Controller('backups')
+class TinyBackupController {
+  @Post()
+  upload(@Body() body: { ciphertext?: string }): { length: number } {
+    return { length: body.ciphertext?.length ?? 0 };
+  }
+}
 
 @Controller('t')
 class TinyController {
@@ -18,6 +31,12 @@ class TinyController {
   ping(): { ok: boolean } {
     return { ok: true };
   }
+
+  @Get('cached')
+  @Header('Cache-Control', 'public, max-age=60')
+  cached(): { ok: boolean } {
+    return { ok: true };
+  }
 }
 
 type SetupEnv = Parameters<typeof configureApp>[1];
@@ -26,7 +45,7 @@ async function createApp(
   env: Partial<SetupEnv> = {},
 ): Promise<NestExpressApplication> {
   const moduleRef = await Test.createTestingModule({
-    controllers: [TinyController],
+    controllers: [TinyController, TinyBackupController],
   }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({
     logger: false,
@@ -240,5 +259,100 @@ describe('configureApp without NODE_ENV', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('Phase 5: backup body limit', () => {
+  it('backupBodyLimitBytes covers base64 expansion of the max backup + 16 KiB envelope', () => {
+    expect(DEFAULT_BACKUP_MAX_BYTES).toBe(262_144);
+    expect(backupBodyLimitBytes(262_144)).toBe(
+      Math.ceil((262_144 * 4) / 3) + 16 * 1024,
+    );
+    expect(backupBodyLimitBytes(3)).toBe(4 + 16 * 1024);
+  });
+
+  describe('route-specific parser', () => {
+    let app: NestExpressApplication;
+
+    beforeAll(async () => {
+      app = await createApp({ BACKUP_MAX_BYTES: 65_536 });
+    });
+
+    afterAll(async () => {
+      await app.close();
+    });
+
+    it('/backups accepts a body above the global 32kb limit (max backup in base64)', async () => {
+      const ciphertext = Buffer.alloc(65_536, 1).toString('base64');
+      const res = await request(app.getHttpServer())
+        .post('/backups')
+        .send({ ciphertext })
+        .expect(201);
+      expect(res.body).toEqual({ length: ciphertext.length });
+    });
+
+    it('/backups still rejects a body above its own limit -> 413', async () => {
+      const ciphertext = 'A'.repeat(backupBodyLimitBytes(65_536) + 1024);
+      const res = await request(app.getHttpServer())
+        .post('/backups')
+        .send({ ciphertext })
+        .expect(413);
+      expect(res.body.error.code).toBe('PAYLOAD_TOO_LARGE');
+    });
+
+    it('other routes keep the global 32kb limit', async () => {
+      await request(app.getHttpServer())
+        .post('/t/echo')
+        .send({ data: 'x'.repeat(40 * 1024) })
+        .expect(413);
+    });
+  });
+});
+
+describe('Phase 7: security headers review', () => {
+  let app: NestExpressApplication;
+
+  beforeAll(async () => {
+    app = await createApp();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('API responses carry a deny-all CSP, HSTS (1 year), no-referrer and no-store', async () => {
+    const res = await request(app.getHttpServer()).get('/t/ping').expect(200);
+    expect(res.headers['content-security-policy']).toBe(
+      "default-src 'none';base-uri 'none';form-action 'none';frame-ancestors 'none'",
+    );
+    expect(res.headers['strict-transport-security']).toBe(
+      'max-age=31536000; includeSubDomains',
+    );
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['pragma']).toBe('no-cache');
+    expect(res.headers['x-frame-options']).toBe('SAMEORIGIN');
+  });
+
+  it('errors are no-store too, and a route can opt in to caching', async () => {
+    const missing = await request(app.getHttpServer()).get('/t/nope').expect(404);
+    expect(missing.headers['cache-control']).toBe('no-store');
+    const cached = await request(app.getHttpServer()).get('/t/cached').expect(200);
+    expect(cached.headers['cache-control']).toBe('public, max-age=60');
+  });
+
+  it('Swagger UI (non-production) keeps a CSP that lets it load its assets', async () => {
+    const res = await request(app.getHttpServer()).get('/docs').expect(200);
+    expect(res.headers['content-security-policy']).toContain("script-src 'self'");
+  });
+
+  it('CORS allows the app version headers (mobile web preview)', async () => {
+    const res = await request(app.getHttpServer())
+      .options('/t/echo')
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'x-app-version,x-app-platform');
+    expect(res.headers['access-control-allow-headers']).toMatch(/X-App-Version/i);
+    expect(res.headers['access-control-allow-headers']).toMatch(/X-App-Platform/i);
   });
 });

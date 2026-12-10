@@ -1,0 +1,103 @@
+/*
+ * Correm OneAuth Admin - design tokens (single source of truth).
+ *
+ * Extracted from the Stitch design system
+ * (docs/stitch_correm_oneauth_admin_dashboard/correm_oneauth_admin_design_system.md).
+ * To restyle from a new Stitch export, replace the values in this file only:
+ * every component uses the semantic names below through Tailwind
+ * (src/index.css maps them to utilities such as bg-surface, text-on-surface,
+ * border-outline-variant, bg-success-container ...).
+ *
+ * Light is the default; `.dark` on <html> switches the palette.
+ */
+:root {
+  color-scheme: light;
+
+  --oa-primary: #4338ca;
+  --oa-on-primary: #ffffff;
+  --oa-primary-container: #3730a3;
+  --oa-on-primary-container: #ffffff;
+  --oa-secondary: #475569;
+  --oa-on-secondary: #ffffff;
+  --oa-secondary-container: #eef2ff;
+  --oa-on-secondary-container: #312e81;
+
+  --oa-success: #059669;
+  --oa-on-success: #1c1c1c;
+  --oa-success-container: #d1fae5;
+  --oa-on-success-container: #065f46;
+  --oa-warning: #d97706;
+  --oa-on-warning: #2a2a2a;
+  --oa-warning-container: #fef3c7;
+  --oa-on-warning-container: #92400e;
+  --oa-error: #dc2626;
+  --oa-on-error: #ffffff;
+  --oa-error-container: #fee2e2;
+  --oa-on-error-container: #991b1b;
+
+  --oa-background: #f8fafc;
+  --oa-on-background: #0f172a;
+  --oa-surface: #f8fafc;
+  --oa-surface-dim: #e2e8f0;
+  --oa-surface-bright: #ffffff;
+  --oa-surface-container-lowest: #ffffff;
+  --oa-surface-container-low: #f1f5f9;
+  --oa-surface-container: #e2e8f0;
+  --oa-surface-container-high: #cbd5e1;
+  --oa-surface-container-highest: #94a3b8;
+  --oa-on-surface: #0f172a;
+  --oa-on-surface-variant: #475569;
+  --oa-outline: #64748b;
+  --oa-outline-variant: #e2e8f0;
+  --oa-inverse-surface: #1e293b;
+  --oa-inverse-on-surface: #f8fafc;
+  --oa-scrim: rgb(15 23 42 / 0.5);
+
+  /* Chart series (approvals / denials) follow the status hues. */
+  --oa-chart-approvals: var(--oa-success);
+  --oa-chart-denials: var(--oa-error);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --oa-primary: #818cf8;
+  --oa-on-primary: #0f172a;
+  --oa-primary-container: #312e81;
+  --oa-on-primary-container: #e0e7ff;
+  --oa-secondary: #94a3b8;
+  --oa-on-secondary: #0f172a;
+  --oa-secondary-container: #1e1b4b;
+  --oa-on-secondary-container: #c7d2fe;
+
+  --oa-success: #34d399;
+  --oa-on-success: #022c22;
+  --oa-success-container: #064e3b;
+  --oa-on-success-container: #a7f3d0;
+  --oa-warning: #fbbf24;
+  --oa-on-warning: #451a03;
+  --oa-warning-container: #78350f;
+  --oa-on-warning-container: #fde68a;
+  --oa-error: #f87171;
+  --oa-on-error: #450a0a;
+  --oa-error-container: #7f1d1d;
+  --oa-on-error-container: #fecaca;
+
+  --oa-background: #0b0d12;
+  --oa-on-background: #f8fafc;
+  --oa-surface: #0b0d12;
+  --oa-surface-dim: #07090d;
+  --oa-surface-bright: #1e2330;
+  --oa-surface-container-lowest: #12151c;
+  --oa-surface-container-low: #161a23;
+  --oa-surface-container: #1e2330;
+  --oa-surface-container-high: #262c3b;
+  --oa-surface-container-highest: #32394c;
+  --oa-on-surface: #f8fafc;
+  --oa-on-surface-variant: #94a3b8;
+  --oa-outline: #64748b;
+  --oa-outline-variant: #272d3d;
+  --oa-inverse-surface: #f8fafc;
+  --oa-inverse-on-surface: #0f172a;
+  --oa-scrim: rgb(0 0 0 / 0.6);
+}

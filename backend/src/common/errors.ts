@@ -42,6 +42,16 @@ export const ErrorCode = {
   USER_EXISTS: 'USER_EXISTS',
   CANNOT_MODIFY_SELF: 'CANNOT_MODIFY_SELF',
   INVALID_STATE_TRANSITION: 'INVALID_STATE_TRANSITION',
+  // Phase 5: backups, devices, assisted recovery
+  BACKUP_VERSION_CONFLICT: 'BACKUP_VERSION_CONFLICT',
+  BACKUP_TOO_LARGE: 'BACKUP_TOO_LARGE',
+  DEVICE_REVOKED: 'DEVICE_REVOKED',
+  RECOVERY_DELAY_NOT_ELAPSED: 'RECOVERY_DELAY_NOT_ELAPSED',
+  // Phase 6: web admin sessions
+  ADMIN_SESSION_EXPIRED: 'ADMIN_SESSION_EXPIRED',
+  CSRF_INVALID: 'CSRF_INVALID',
+  ORIGIN_NOT_ALLOWED: 'ORIGIN_NOT_ALLOWED',
+  REAUTH_REQUIRED: 'REAUTH_REQUIRED',
   SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const;
@@ -89,6 +99,20 @@ export class ApiError extends HttpException {
       HttpStatus.UNAUTHORIZED,
       ErrorCode.UNAUTHENTICATED,
       message,
+    );
+  }
+
+  /**
+   * Phase 5 (doc 4.8): the caller proved it is a registered device (valid
+   * access token or device signature) but the device was revoked. The app
+   * must erase its local data (`details.wipe`).
+   */
+  static deviceRevoked(): ApiError {
+    return new ApiError(
+      HttpStatus.UNAUTHORIZED,
+      ErrorCode.DEVICE_REVOKED,
+      'This device was removed from your account. Its local data will be erased.',
+      { wipe: true },
     );
   }
 

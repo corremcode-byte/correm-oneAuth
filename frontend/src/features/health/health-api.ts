@@ -18,9 +18,7 @@ export interface HealthReport {
 function isDependency(value: unknown): value is DependencyStatus {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
-  return (
-    (v.status === 'up' || v.status === 'down') && typeof v.latencyMs === 'number'
-  );
+  return (v.status === 'up' || v.status === 'down') && typeof v.latencyMs === 'number';
 }
 
 export function isHealthReport(value: unknown): value is HealthReport {
@@ -37,20 +35,13 @@ export function isHealthReport(value: unknown): value is HealthReport {
 }
 
 /** GET /health. A 503 is a valid answer ("degraded"), not a failure. */
-export async function fetchHealth(
-  client: ApiClient,
-  signal?: AbortSignal,
-): Promise<HealthReport> {
+export async function fetchHealth(client: ApiClient, signal?: AbortSignal): Promise<HealthReport> {
   const { status, data } = await client.request<unknown>('/health', {
     signal,
     acceptStatuses: [503],
   });
   if (!isHealthReport(data)) {
-    throw new ApiError(
-      'parse',
-      'The server sent an unexpected health response.',
-      status,
-    );
+    throw new ApiError('parse', 'The server sent an unexpected health response.', status);
   }
   return data;
 }

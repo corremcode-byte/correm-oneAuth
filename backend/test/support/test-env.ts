@@ -43,4 +43,6 @@ export function prepareTestEnv(): void {
   process.env.REDIS_URL = testRedis;
   process.env.LOG_LEVEL = process.env.TEST_LOG_LEVEL ?? 'silent';
   process.env.RATE_LIMIT_MAX = String(E2E_RATE_LIMIT_MAX);
+  // Never contact Google from tests: specs inject their own status list.
+  process.env.ATTESTATION_STATUS_URL = 'off';
 }

@@ -1,4 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Clock, ShieldQuestion } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { AuthApi } from '../api/endpoints';
@@ -26,8 +27,9 @@ import {
   InfoBox,
   LoadingView,
   Screen,
-  TextField,
 } from '../ui/components';
+import { Card, Divider, OtpBoxes } from '../ui/kit';
+import { useRequestTimeLabel } from '../ui/RequestTime';
 import { useTheme } from '../ui/theme';
 
 /** Lazy: a simulated (web preview) request never touches services(). */
@@ -91,7 +93,7 @@ export default function ApprovalDetailScreen() {
   const [final, setFinal] = useState<Final | null>(null);
   // Only a screen opened WITHOUT the request in memory (notification tap)
   // loads the list, once. Answering removes the item from the store: that
-  // must not trigger a load (it would cost another biometric prompt).
+  // must not trigger a pointless reload of the list.
   const [lookupDone, setLookupDone] = useState(item !== null || !id);
 
   // Opened from a notification: the list may not be loaded yet.
@@ -219,43 +221,66 @@ function ActiveRequest({
     }
   };
 
-  const created = new Date(item.createdAt);
-  const time = Number.isNaN(created.getTime())
-    ? 'Unknown'
-    : created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
   return (
     <Screen testID="approval-detail-screen">
-      <AppText variant="heading">{requestTitle(item)}</AppText>
-      <View
-        style={{
-          padding: t.spacing.md,
-          gap: t.spacing.xs,
-          borderRadius: t.radius.md,
-          backgroundColor: t.colors.surface,
-          borderWidth: 1,
-          borderColor: t.colors.border,
-        }}
-        testID="approval-context"
-      >
-        <Detail
-          label="App"
-          value={applicationLabel(item.requestingApplication)}
-        />
+      <View style={{ gap: t.spacing.sm }}>
+        <View
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+          style={{
+            width: 56,
+            height: 56,
+            borderRadius: t.radius.lg - 2,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: t.colors.primaryContainer,
+          }}
+        >
+          <ShieldQuestion size={28} color={t.colors.primary} strokeWidth={1.75} />
+        </View>
+        <AppText variant="heading">{requestTitle(item)}</AppText>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            alignSelf: 'flex-start',
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            borderRadius: t.radius.full,
+            backgroundColor: left <= 30 ? t.colors.warningBg : t.colors.primaryContainer,
+          }}
+        >
+          <Clock size={14} color={left <= 30 ? t.colors.warning : t.colors.primary} strokeWidth={2} />
+          <AppText
+            variant="small"
+            testID="approval-countdown"
+            accessibilityLiveRegion="polite"
+            style={{
+              fontFamily: t.family.semibold,
+              fontVariant: ['tabular-nums'],
+              color: left <= 30 ? t.colors.warning : t.colors.onPrimaryContainer,
+            }}
+          >
+            Expires in {formatCountdown(left)}
+          </AppText>
+        </View>
+      </View>
+      <Card testID="approval-context" style={{ gap: 0, paddingVertical: 6 }}>
+        <Detail label="App" value={applicationLabel(item.requestingApplication)} />
+        <Divider />
         <Detail label="Browser / device" value={item.context.browser} />
+        <Divider />
         <Detail label="Location" value={item.context.location} />
         {item.context.ip ? (
-          <Detail label="IP address" value={item.context.ip} />
+          <>
+            <Divider />
+            <Detail label="IP address" value={item.context.ip} />
+          </>
         ) : null}
-        <Detail label="Time" value={time} />
-        <AppText
-          variant="small"
-          testID="approval-countdown"
-          accessibilityLiveRegion="polite"
-        >
-          Expires in {formatCountdown(left)}
-        </AppText>
-      </View>
+        <Divider />
+        <TimeDetail createdAt={item.createdAt} />
+      </Card>
       {item.simulatedNumber !== undefined ? (
         <InfoBox testID="approval-sim-number">
           <AppText>
@@ -264,38 +289,55 @@ function ActiveRequest({
         </InfoBox>
       ) : null}
       <ErrorBanner message={banner} testID="approval-error" />
-      <TextField
-        label="Number shown on the sign-in screen"
-        value={number}
-        onChangeText={(v) => {
-          setNumber(v.replace(/\D/g, '').slice(0, 2));
-          setNumberError(null);
-        }}
-        keyboardType="number-pad"
-        maxLength={2}
-        error={numberError}
-        hint="Only approve if you are signing in right now."
-        editable={busy === null}
-        testID="approval-number"
-        onSubmitEditing={() => void answer('approve')}
-      />
-      <Button
-        label="Approve"
-        onPress={() => answer('approve')}
-        disabled={busy !== null || number.length !== 2}
-        loading={busy === 'approve'}
-        testID="approval-approve"
-      />
-      <Button
-        label="Deny"
-        variant="secondary"
-        onPress={() => answer('deny')}
-        disabled={busy !== null}
-        loading={busy === 'deny'}
-        testID="approval-deny"
-      />
+      <View style={{ alignItems: 'center', gap: 8 }}>
+        <AppText variant="label" style={{ textAlign: 'center' }} importantForAccessibility="no" accessibilityElementsHidden>
+          Number shown on the sign-in screen
+        </AppText>
+        <View style={{ width: 132 }}>
+          <OtpBoxes
+            label="Number shown on the sign-in screen"
+            hideLabel
+            length={2}
+            value={number}
+            onChangeText={(v) => {
+              setNumber(v.replace(/\D/g, '').slice(0, 2));
+              setNumberError(null);
+            }}
+            error={numberError}
+            editable={busy === null}
+            textContentType="none"
+            autoComplete="off"
+            testID="approval-number"
+            onSubmitEditing={() => void answer('approve')}
+          />
+        </View>
+      </View>
+      <AppText variant="small" style={{ textAlign: 'center' }}>
+        Only approve if you are signing in right now.
+      </AppText>
+      <View style={{ flexDirection: 'row', gap: t.spacing.gutter }}>
+        <View style={{ flex: 1 }}>
+          <Button
+            label="Deny"
+            variant="secondary"
+            onPress={() => answer('deny')}
+            disabled={busy !== null}
+            loading={busy === 'deny'}
+            testID="approval-deny"
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Button
+            label="Approve"
+            onPress={() => answer('approve')}
+            disabled={busy !== null || number.length !== 2}
+            loading={busy === 'approve'}
+            testID="approval-approve"
+          />
+        </View>
+      </View>
       {confirmNotMe ? (
-        <InfoBox testID="approval-not-me-box">
+        <InfoBox testID="approval-not-me-box" tone="warning">
           <AppText>
             Report this sign-in? It will be blocked, your account will be locked
             for a while and your administrator will be told.
@@ -329,11 +371,23 @@ function ActiveRequest({
   );
 }
 
-function Detail({ label, value }: { label: string; value: string }) {
+/** "Just now · 03:30 PM" (Stitch), live. */
+function TimeDetail({ createdAt }: { createdAt: string }) {
+  return <Detail label="Time" value={useRequestTimeLabel(createdAt)} testID="approval-time" />;
+}
+
+function Detail({ label, value, testID }: { label: string; value: string; testID?: string }) {
   return (
-    <View>
+    <View
+      accessible
+      accessibilityLabel={`${label}: ${value}`}
+      testID={testID}
+      style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, minHeight: 44, paddingVertical: 8 }}
+    >
       <AppText variant="small">{label}</AppText>
-      <AppText>{value}</AppText>
+      <AppText variant="label" style={{ flexShrink: 1, textAlign: 'right' }}>
+        {value}
+      </AppText>
     </View>
   );
 }

@@ -2,6 +2,8 @@ import type { ApiClient } from '../../api/client';
 import type { AuthApi, KeyHardwareLevel, Platform } from '../../api/endpoints';
 import type { DeviceRegistrationRequired } from '../../api/schemas';
 import { registrationMessage, utf8ToBase64 } from '../../api/signing';
+import { noIntegrity, type IntegrityProvider } from '../../security/integrity';
+import { keyAttestationChallengeBase64 } from '../../security/integrityMessages';
 import { logger } from '../../security/logger';
 
 /**
@@ -11,12 +13,21 @@ import { logger } from '../../security/logger';
  * the native implementation.
  */
 export interface DeviceKeyProvider {
-  generateKey(): Promise<{ publicKey: string; hardwareLevel: KeyHardwareLevel }>;
+  /**
+   * Phase 7: `attestationChallenge` (base64) asks Android Keystore for a
+   * key attestation certificate chain bound to the registration nonce.
+   */
+  generateKey(options?: { attestationChallenge?: string }): Promise<{ publicKey: string; hardwareLevel: KeyHardwareLevel }>;
   getPublicKey(): Promise<string | null>;
   sign(base64Message: string, promptText: string): Promise<string>;
   deleteKey(): Promise<void>;
   getHardwareLevel(): Promise<KeyHardwareLevel | null>;
+  /** Phase 7 (Android): attestation chain of the device key, base64 DER, leaf first. */
+  getAttestationChain?(): Promise<string[]>;
 }
+
+/** Backend limit for keyAttestationChain (devices.schemas.ts). */
+export const MAX_ATTESTATION_CHAIN = 10;
 
 export interface DeviceInfo {
   platform: Platform;
@@ -55,11 +66,24 @@ export async function registerThisDevice(deps: {
   ticket: Pick<DeviceRegistrationRequired, 'registrationTicket' | 'nonce'>;
   /** Phase 4: FCM / APNs token sent with the registration (no extra prompt). */
   push?: { provider: 'fcm' | 'apns'; token: string } | null;
-}): Promise<{ deviceId: string; recoveryCodes?: string[] }> {
+  /** Phase 7: Play Integrity / App Attest evidence (best effort). */
+  integrity?: IntegrityProvider;
+}): Promise<{ deviceId: string; recoveryCodes?: string[]; attestationStatus?: string }> {
   const { api, client, keys, info, storage, ticket } = deps;
   const push = deps.push && deps.push.token.length >= 10 ? deps.push : null;
-  const { publicKey, hardwareLevel } = await keys.generateKey();
+  const integrity = deps.integrity ?? noIntegrity;
+  const { publicKey, hardwareLevel } = await keys.generateKey(
+    info.platform === 'android' ? { attestationChallenge: keyAttestationChallengeBase64(ticket.nonce) } : undefined,
+  );
   try {
+    // Phase 7 evidence; failures are swallowed (the server policy decides).
+    const [evidence, chain] = await Promise.all([
+      integrity.collect(ticket.nonce),
+      info.platform === 'android' && keys.getAttestationChain
+        ? keys.getAttestationChain().catch(() => [] as string[])
+        : Promise.resolve([] as string[]),
+    ]);
+    const keyAttestationChain = chain.filter((c) => c.length > 0).slice(0, MAX_ATTESTATION_CHAIN);
     const signature = await keys.sign(
       utf8ToBase64(registrationMessage(ticket.nonce)),
       REGISTRATION_PROMPT,
@@ -75,6 +99,9 @@ export async function registerThisDevice(deps: {
       appVersion: APP_VERSION.test(info.appVersion) ? info.appVersion : undefined,
       displayName: clip(info.displayName, 100),
       ...(push ? { pushProvider: push.provider, pushToken: push.token } : {}),
+      ...(evidence.attestation ? { attestation: evidence.attestation } : {}),
+      ...(evidence.appAttestKeyId ? { appAttestKeyId: evidence.appAttestKeyId } : {}),
+      ...(keyAttestationChain.length > 0 ? { keyAttestationChain } : {}),
     });
     await storage.setDeviceId(result.device.id);
     if (push) {
@@ -85,6 +112,7 @@ export async function registerThisDevice(deps: {
     await client.acceptTokens(result.tokens);
     return {
       deviceId: result.device.id,
+      attestationStatus: result.device.attestationStatus,
       ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}),
     };
   } catch (error) {

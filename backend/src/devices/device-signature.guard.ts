@@ -17,6 +17,7 @@ import { requestContextFrom } from '../common/request-context.js';
 import type { Env } from '../config/env.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { verifyAppAssertion } from '../attestation/app-attest.js';
 import {
   publicKeyFromSpki,
   signedRequestMessage,
@@ -30,9 +31,19 @@ export const SIGNATURE_HEADERS = {
   signature: 'x-oneauth-signature',
 } as const;
 
+/**
+ * Final phase (iOS, OPTIONAL — not one of the required SIGNATURE_HEADERS):
+ * App Attest assertion (base64 CBOR from generateAssertion) over the exact
+ * signed message. Verified only for devices that registered with App
+ * Attest; the iOS app does not send it yet (see docs/SECURITY-REVIEW.md).
+ */
+export const APP_ASSERTION_HEADER = 'x-oneauth-app-assertion';
+
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const TIMESTAMP_PATTERN = /^\d{9,11}$/;
 const LAST_SEEN_UPDATE_MS = 5 * 60_000;
+/** base64, generous cap (a real assertion is ~200-300 bytes). */
+const ASSERTION_PATTERN = /^[A-Za-z0-9+/]{20,4096}={0,2}$/;
 
 export interface SignedDevice {
   id: string;
@@ -62,6 +73,7 @@ function header(req: Request, name: string): string | null {
 @Injectable()
 export class DeviceSignatureGuard implements CanActivate {
   private readonly skewSeconds: number;
+  private readonly appAttest: { teamId: string; bundleId: string } | null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -72,6 +84,9 @@ export class DeviceSignatureGuard implements CanActivate {
     this.skewSeconds = config.get('DEVICE_SIGNATURE_MAX_SKEW_SECONDS', {
       infer: true,
     });
+    const teamId = config.get('APP_ATTEST_TEAM_ID', { infer: true });
+    const bundleId = config.get('APP_ATTEST_BUNDLE_ID', { infer: true });
+    this.appAttest = teamId && bundleId ? { teamId, bundleId } : null;
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -101,6 +116,8 @@ export class DeviceSignatureGuard implements CanActivate {
         status: true,
         publicKey: true,
         lastSeenAt: true,
+        appAttestPublicKey: true,
+        appAttestCounter: true,
         user: { select: { status: true } },
       },
     });
@@ -109,6 +126,23 @@ export class DeviceSignatureGuard implements CanActivate {
       device.status !== 'active' ||
       device.user.status !== 'active'
     ) {
+      // Phase 5 (doc 4.8): only a request signed with the revoked device's
+      // own key learns that it was revoked (and must wipe its data).
+      if (
+        device?.status === 'revoked' &&
+        this.signedByStoredKey(req, device.publicKey, timestamp, nonce, signature)
+      ) {
+        await this.audit.record({
+          eventType: AuditEvent.DEVICE_SIGNATURE_FAILED,
+          result: 'denied',
+          actorType: 'user',
+          actorId: device.userId,
+          deviceId,
+          ctx: requestContextFrom(req),
+          metadata: { reason: 'device_revoked', method: req.method, path: req.path },
+        });
+        throw ApiError.deviceRevoked();
+      }
       return this.reject(req, deviceId, 'device_not_active');
     }
 
@@ -140,6 +174,19 @@ export class DeviceSignatureGuard implements CanActivate {
     if (fresh === null)
       return this.reject(req, deviceId, 'nonce_replayed', device.userId);
 
+    // Final phase (iOS): optional App Attest assertion over the same message.
+    const assertion = header(req, APP_ASSERTION_HEADER);
+    if (assertion !== null && device.appAttestPublicKey && this.appAttest) {
+      await this.checkAppAssertion(req, {
+        deviceId,
+        userId: device.userId,
+        assertion,
+        message,
+        publicKeySpki: device.appAttestPublicKey,
+        previousCounter: device.appAttestCounter ?? 0,
+      });
+    }
+
     if (
       !device.lastSeenAt ||
       Date.now() - device.lastSeenAt.getTime() > LAST_SEEN_UPDATE_MS
@@ -153,9 +200,65 @@ export class DeviceSignatureGuard implements CanActivate {
     return true;
   }
 
+  /**
+   * App Attest assertion: clientData = the exact signed message; counter
+   * must grow and is stored atomically (a concurrent / replayed assertion
+   * with the same counter loses the compare-and-set).
+   */
+  private async checkAppAssertion(
+    req: SignedRequest,
+    a: {
+      deviceId: string;
+      userId: string;
+      assertion: string;
+      message: Buffer;
+      publicKeySpki: string;
+      previousCounter: number;
+    },
+  ): Promise<void> {
+    const result = ASSERTION_PATTERN.test(a.assertion)
+      ? verifyAppAssertion({
+          assertion: a.assertion,
+          clientData: a.message,
+          publicKeySpki: a.publicKeySpki,
+          previousCounter: a.previousCounter,
+          teamId: this.appAttest!.teamId,
+          bundleId: this.appAttest!.bundleId,
+        })
+      : { ok: false, reasons: ['assertion_malformed'] };
+    if (result.ok && result.counter !== undefined) {
+      const updated = await this.prisma.device.updateMany({
+        where: { id: a.deviceId, appAttestCounter: a.previousCounter },
+        data: { appAttestCounter: result.counter },
+      });
+      if (updated.count === 1) return;
+      result.reasons.push('counter_race');
+    }
+    await this.reject(req, a.deviceId, 'app_assertion_invalid', a.userId, {
+      eventType: AuditEvent.DEVICE_APP_ASSERTION_FAILED,
+      reasons: result.reasons,
+    });
+  }
+
   /** Signature to verify: the X-OneAuth-Signature header by default. */
   protected signatureOf(req: SignedRequest): string | null {
     return header(req, SIGNATURE_HEADERS.signature);
+  }
+
+  private signedByStoredKey(
+    req: SignedRequest,
+    spki: string,
+    timestamp: string,
+    nonce: string,
+    signature: string,
+  ): boolean {
+    const message = this.messageOf(req, timestamp, nonce);
+    if (!message) return false;
+    try {
+      return verifyP256Signature(publicKeyFromSpki(spki), message, signature);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -175,15 +278,21 @@ export class DeviceSignatureGuard implements CanActivate {
     deviceId: string | null,
     reason: string,
     userId?: string,
+    extra?: { eventType: typeof AuditEvent.DEVICE_APP_ASSERTION_FAILED; reasons: string[] },
   ): Promise<never> {
     await this.audit.record({
-      eventType: AuditEvent.DEVICE_SIGNATURE_FAILED,
+      eventType: extra?.eventType ?? AuditEvent.DEVICE_SIGNATURE_FAILED,
       result: 'denied',
       actorType: userId ? 'user' : 'anonymous',
       actorId: userId ?? null,
       deviceId,
       ctx: requestContextFrom(req),
-      metadata: { reason, method: req.method, path: req.path },
+      metadata: {
+        reason,
+        method: req.method,
+        path: req.path,
+        ...(extra ? { reasons: extra.reasons } : {}),
+      },
     });
     throw new ApiError(
       HttpStatus.UNAUTHORIZED,

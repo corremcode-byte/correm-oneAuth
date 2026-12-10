@@ -127,9 +127,22 @@ describe('admin schemas', () => {
       ['non-ISO from', { from: '07/12/2026' }],
       ['unknown result', { result: 'ok' }],
       ['short cursor', { cursor: 'abc' }],
-      ['unknown param', { userId: UUID }],
+      ['unknown param', { sort: 'occurredAt' }],
+      ['non-uuid userId', { userId: 'alice' }],
+      ['non-uuid deviceId', { deviceId: '1' }],
+      ['not an IP', { ip: '999.1.1.1' }],
+      ['IP with SQL', { ip: "1.1.1.1' OR '1'='1" }],
     ])('rejects %s', (_label, query) => {
       expect(auditQuerySchema.safeParse(query).success).toBe(false);
+    });
+
+    it('Phase 6: accepts userId, deviceId and IPv4 / IPv6 filters', () => {
+      for (const ip of ['185.220.101.44', '2001:db8::1']) {
+        expect(
+          auditQuerySchema.safeParse({ userId: UUID, deviceId: UUID, ip })
+            .success,
+        ).toBe(true);
+      }
     });
   });
 });

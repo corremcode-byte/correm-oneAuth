@@ -22,6 +22,8 @@ export class ApiError extends Error {
 export interface ApiResponse<T> {
   status: number;
   data: T;
+  /** Phase 6: response headers (Content-Disposition of the CSV export). */
+  headers?: Headers;
 }
 
 export interface RequestOptions {
@@ -30,6 +32,12 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Non-2xx statuses that still carry a meaningful JSON body (e.g. 503 from /health). */
   acceptStatuses?: number[];
+  /** Phase 6: extra request headers (X-CSRF-Token, X-OneAuth-Challenge-Token). */
+  headers?: Record<string, string>;
+  /** Phase 6: return the body as a Blob (CSV export) instead of JSON. */
+  responseType?: 'json' | 'blob';
+  /** Phase 6: 204 No Content is a success without a body. */
+  allowEmpty?: boolean;
 }
 
 export interface ApiClientOptions {
@@ -42,16 +50,9 @@ export interface ApiClient {
   request<T>(path: string, options?: RequestOptions): Promise<ApiResponse<T>>;
 }
 
-export function createApiClient({
-  baseUrl,
-  timeoutMs,
-  fetchImpl,
-}: ApiClientOptions): ApiClient {
+export function createApiClient({ baseUrl, timeoutMs, fetchImpl }: ApiClientOptions): ApiClient {
   return {
-    async request<T>(
-      path: string,
-      options: RequestOptions = {},
-    ): Promise<ApiResponse<T>> {
+    async request<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
       const doFetch = fetchImpl ?? globalThis.fetch.bind(globalThis);
       const controller = new AbortController();
       let timedOut = false;
@@ -68,13 +69,11 @@ export function createApiClient({
           method: options.method ?? 'GET',
           credentials: 'include',
           headers: {
-            Accept: 'application/json',
-            ...(options.body !== undefined
-              ? { 'Content-Type': 'application/json' }
-              : {}),
+            Accept: options.responseType === 'blob' ? 'text/csv, */*' : 'application/json',
+            ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(options.headers ?? {}),
           },
-          body:
-            options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
           signal: controller.signal,
         });
       } catch {
@@ -90,9 +89,15 @@ export function createApiClient({
         options.signal?.removeEventListener('abort', onCallerAbort);
       }
 
+      if (options.responseType === 'blob' && response.ok) {
+        return {
+          status: response.status,
+          data: (await response.blob()) as T,
+          headers: response.headers,
+        };
+      }
       const data = await readJson(response);
-      const accepted =
-        response.ok || (options.acceptStatuses ?? []).includes(response.status);
+      const accepted = response.ok || (options.acceptStatuses ?? []).includes(response.status);
 
       if (!accepted) {
         throw new ApiError(
@@ -102,14 +107,13 @@ export function createApiClient({
           data,
         );
       }
-      if (data === undefined) {
-        throw new ApiError(
-          'parse',
-          'The server sent an unexpected response.',
-          response.status,
-        );
+      if (data === undefined && options.allowEmpty && response.status === 204) {
+        return { status: response.status, data: undefined as T, headers: response.headers };
       }
-      return { status: response.status, data: data as T };
+      if (data === undefined) {
+        throw new ApiError('parse', 'The server sent an unexpected response.', response.status);
+      }
+      return { status: response.status, data: data as T, headers: response.headers };
     },
   };
 }

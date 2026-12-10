@@ -6,6 +6,7 @@ import { usePreventScreenCapture } from 'expo-screen-capture';
 import { Linking } from 'react-native';
 import { useClockStore } from '../../src/otp/drift';
 import { formatCode, hotp, totp } from '../../src/otp/generator';
+import { resetSharedRingClock } from '../../src/otp/ringClock';
 import { resetSharedTicker } from '../../src/otp/ticker';
 import AccountsScreen from '../../src/screens/AccountsScreen';
 import {
@@ -26,6 +27,7 @@ import { UNDO_WINDOW_MS, useVaultStore } from '../../src/stores/vaultStore';
 import { closeVault, syncVaultStore } from '../../src/vault/useVaultLifecycle';
 import { VaultError, type VaultService } from '../../src/vault/VaultService';
 import { makeServices } from '../helpers/fakeBackend';
+import { lightTheme } from '../../src/ui/theme';
 import { mockRouter, setMockParams } from '../helpers/router';
 import { account, addAccount, RFC_SECRET, secretFor } from '../helpers/vault';
 
@@ -88,6 +90,7 @@ async function seed(n: number) {
 function useFakeClock(now = T0) {
   jest.useFakeTimers({ now, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'performance'] });
   resetSharedTicker();
+  resetSharedRingClock();
 }
 
 describe('AccountsScreen — list states', () => {
@@ -168,7 +171,7 @@ describe('AccountsScreen — codes', () => {
       jest.advanceTimersByTime(6_010);
     });
     expect(screen.getByTestId(`countdown-${id}-seconds`)).toHaveTextContent('4');
-    expect(screen.getByTestId(`code-text-${id}`)).toHaveStyle({ color: '#B3261E' });
+    expect(screen.getByTestId(`code-text-${id}`)).toHaveStyle({ color: lightTheme.colors.danger });
     await act(async () => {
       jest.advanceTimersByTime(5_000);
     });
@@ -206,6 +209,31 @@ describe('AccountsScreen — codes', () => {
     for (const call of (Clipboard.setStringAsync as jest.Mock).mock.calls) {
       expect(call[0]).not.toContain(RFC_SECRET);
     }
+  });
+
+  it('offline: "Offline - codes still work" pill; codes still shown', async () => {
+    useFakeClock(T0 + 5_000);
+    const [id] = await seed(1);
+    useAppStatusStore.setState({ online: false });
+    await render(<AccountsScreen />);
+    expect(screen.getByTestId('accounts-offline-pill')).toHaveTextContent('Offline - codes still work');
+    expect(screen.getByTestId(`code-text-${id}`)).toHaveTextContent(formatCode(totp(RFC_BYTES, T0 + 5_000)));
+  });
+
+  it('online: no offline pill', async () => {
+    await seed(1);
+    await render(<AccountsScreen />);
+    expect(screen.queryByTestId('accounts-offline-pill')).toBeNull();
+  });
+
+  it('HOTP shows its counter (#n) and the TOTP card does not', async () => {
+    const h = await addAccount(vault, account({ type: 'hotp', counter: 14, issuer: 'VPN', accountName: 'bob' }));
+    const [totpId] = await seed(1);
+    await render(<AccountsScreen />);
+    expect(screen.getByTestId(`hotp-counter-${h.id}`)).toHaveTextContent('Counter-based · #14');
+    expect(screen.queryByTestId(`hotp-counter-${totpId}`)).toBeNull();
+    await fireEvent.press(screen.getByTestId(`hotp-next-${h.id}`));
+    await waitFor(() => expect(screen.getByTestId(`hotp-counter-${h.id}`)).toHaveTextContent(/#15$/));
   });
 
   it('HOTP: Get code shows the RFC code and persists the counter; double-tap increments once', async () => {

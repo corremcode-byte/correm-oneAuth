@@ -102,6 +102,28 @@ describe('RegistrationTicketService', () => {
     );
   });
 
+  it('Phase 5: extra fields (recoveryMethod) are stored and returned by peek', async () => {
+    const { service } = setup();
+    const issued = await service.issue('user-1', 'recovery', {
+      recoveryMethod: 'assisted',
+    });
+    await expect(
+      service.peek(issued.registrationTicket),
+    ).resolves.toMatchObject({
+      userId: 'user-1',
+      purpose: 'recovery',
+      recoveryMethod: 'assisted',
+    });
+  });
+
+  it('Phase 5: without extra fields no recoveryMethod is stored', async () => {
+    const { service } = setup();
+    const issued = await service.issue('user-1', 'recovery');
+    const ticket = await service.peek(issued.registrationTicket);
+    expect(ticket).not.toBeNull();
+    expect(ticket).not.toHaveProperty('recoveryMethod');
+  });
+
   it("peek returns the stored purpose as-is (purpose checks are the caller's job)", async () => {
     const { service } = setup();
     const issued = await service.issue('user-1', 'recovery');

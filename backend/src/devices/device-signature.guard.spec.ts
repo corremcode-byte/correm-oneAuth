@@ -351,9 +351,34 @@ describe('DeviceSignatureGuard', () => {
       await expectRejected(s, signedRequest(), 'stored_key_invalid');
     });
 
-    it('rejects a revoked device', async () => {
+    it('Phase 5: revoked device + valid signature with its own key -> 401 DEVICE_REVOKED (wipe), audited, nonce not stored', async () => {
       const s = setup(deviceRow({ status: 'revoked' }));
-      await expectRejected(s, signedRequest(), 'device_not_active');
+      const req = signedRequest();
+      const error = (await s.guard
+        .canActivate(contextFor(req))
+        .catch((e: unknown) => e)) as ApiError;
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error.getStatus()).toBe(401);
+      expect(error.code).toBe(ErrorCode.DEVICE_REVOKED);
+      expect(error.details).toEqual({ wipe: true });
+      expect(s.redis.set).not.toHaveBeenCalled();
+      expect(s.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: AuditEvent.DEVICE_SIGNATURE_FAILED,
+          metadata: expect.objectContaining({ reason: 'device_revoked' }),
+        }),
+      );
+      expect(req.signedDevice).toBeUndefined();
+    });
+
+    it('Phase 5: revoked device + signature from ANOTHER key -> generic DEVICE_SIGNATURE_INVALID (no wipe leak)', async () => {
+      const other = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const s = setup(deviceRow({ status: 'revoked' }));
+      await expectRejected(
+        s,
+        signedRequest({ privateKey: other.privateKey }),
+        'device_not_active',
+      );
     });
 
     it('rejects an active device whose user is not active', async () => {

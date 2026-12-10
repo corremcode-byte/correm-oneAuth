@@ -172,4 +172,65 @@ describe('MaintenanceTasks', () => {
       }
     });
   });
+
+  describe('Phase 5 jobs', () => {
+    function phase5(keep?: number) {
+      const prisma = {
+        $executeRaw: vi.fn().mockResolvedValue(0),
+        recoveryRequest: {
+          updateManyAndReturn: vi.fn().mockResolvedValue([]),
+        },
+      };
+      const audit = { record: vi.fn().mockResolvedValue(undefined) };
+      const config =
+        keep === undefined ? undefined : { get: vi.fn().mockReturnValue(keep) };
+      const tasks = new MaintenanceTasks(
+        prisma as unknown as PrismaService,
+        { rotateIfDue: vi.fn() } as unknown as KeysService,
+        config as never,
+        audit as never,
+      );
+      vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      return { prisma, audit, tasks };
+    }
+
+    it('backup-prune keeps BACKUP_KEEP_VERSIONS from config and audits deletions', async () => {
+      const c = phase5(3);
+      c.prisma.$executeRaw.mockResolvedValue(2);
+      await expect(c.tasks.run(MaintenanceJob.BACKUP_PRUNE)).resolves.toBe(2);
+      expect(c.prisma.$executeRaw.mock.calls[0]?.[1]).toBe(3);
+      expect(c.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: 'backup.pruned',
+          actorType: 'system',
+          metadata: { deletedVersions: 2, keepVersions: 3 },
+        }),
+      );
+    });
+
+    it('backup-prune without config falls back to 5 and does not audit a no-op', async () => {
+      const c = phase5();
+      await expect(c.tasks.pruneBackups()).resolves.toBe(0);
+      expect(c.prisma.$executeRaw.mock.calls[0]?.[1]).toBe(5);
+      expect(c.audit.record).not.toHaveBeenCalled();
+    });
+
+    it('recovery-expiry expires and audits each request', async () => {
+      const c = phase5(5);
+      c.prisma.recoveryRequest.updateManyAndReturn
+        .mockResolvedValueOnce([{ id: 'r1', userId: 'u1' }])
+        .mockResolvedValueOnce([{ id: 'r2', userId: 'u2' }]);
+      await expect(c.tasks.run(MaintenanceJob.RECOVERY_EXPIRY)).resolves.toBe(
+        2,
+      );
+      expect(c.audit.record).toHaveBeenCalledTimes(2);
+      expect(c.audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: 'recovery.request_expired',
+          targetId: 'r2',
+          metadata: { userId: 'u2', previousStatus: 'approved' },
+        }),
+      );
+    });
+  });
 });

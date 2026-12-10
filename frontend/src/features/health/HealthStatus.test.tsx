@@ -42,7 +42,10 @@ describe('<HealthStatus />', () => {
     renderWith(() => new Promise(() => undefined));
     expect(screen.getByRole('status')).toHaveTextContent('Checking backend');
     expect(screen.getByRole('button', { name: /checking/i })).toBeDisabled();
-    expect(screen.getByRole('region', { name: 'Backend health' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('region', { name: 'Backend health' })).toHaveAttribute(
+      'aria-busy',
+      'true',
+    );
   });
 
   it('happy path: shows operational status with each dependency', async () => {
@@ -72,7 +75,9 @@ describe('<HealthStatus />', () => {
   });
 
   it('timeout: shows a specific message', async () => {
-    renderWith(() => Promise.reject(new ApiError('timeout', 'The server took too long to respond.')));
+    renderWith(() =>
+      Promise.reject(new ApiError('timeout', 'The server took too long to respond.')),
+    );
     expect(await screen.findByText('Backend did not respond in time')).toBeInTheDocument();
   });
 

@@ -1,4 +1,4 @@
-# OneAuth Mobile (Phase 2 — App Foundation, Phase 3 — Authenticator, Phase 4 — Push Approval)
+# OneAuth Mobile (Phase 2 — App Foundation, Phase 3 — Authenticator, Phase 4 — Push Approval, Phase 5 — Backup, Recovery, Devices, Phase 7 — Stitch UI + Security Hardening)
 
 React Native + Expo SDK 58 (TypeScript strict, Expo Router, **development builds — not Expo Go**) plus a custom Expo module, [`modules/device-key`](modules/device-key/README.md), that keeps the device signing key in the Secure Enclave (iOS) or the Android Keystore (StrongBox → TEE).
 
@@ -172,13 +172,52 @@ You type the OTP from the email; it then registers a software "device", calls `/
 
 Doc 3.20 / 3.21 / 4.3 / 4.6. Backend: `backend/src/challenges`, `backend/src/push`.
 
-- **Approving phone** (Approvals tab): the list loads on the first visit, on pull-to-refresh / *Refresh* and when a push arrives while the app is open. It is never polled: `GET /challenges/pending` is device-signed, so every load costs one biometric prompt. A request shows the app, browser / device, location (best effort), IP, time and a countdown (2 minutes, from the server's `expiresIn`, so a wrong phone clock does not matter). Type the **2-digit number** shown on the sign-in screen → **Approve**, or **Deny**, or **This wasn't me** (with a confirmation step: it blocks the sign-in, locks the account for a while and emails the superadmins).
+- **Approving phone** (Approvals tab): the list loads on the first visit, on pull-to-refresh / *Refresh* and when a push arrives while the app is open. Loading is a plain bearer GET (`GET /challenges/pending`, no device signature, no biometric prompt; retried on 503 / network like other GETs). Only the answer asks for the fingerprint / PIN. A request shows the app, browser / device, location (best effort), IP, time and a countdown (2 minutes, from the server's `expiresIn`, so a wrong phone clock does not matter). Type the **2-digit number** shown on the sign-in screen → **Approve**, or **Deny**, or **This wasn't me** (with a confirmation step: it blocks the sign-in, locks the account for a while and emails the superadmins).
 - **One biometric prompt per answer**: `POST /challenges/:id/response` carries ONE device signature in the body over `ONEAUTH-CHALLENGE-V1\nid\ndecision\nnumber\ntimestamp\nnonce` (number empty for deny / not-me); `X-OneAuth-Device-Id / -Timestamp / -Nonce` are headers, `X-OneAuth-Signature` is not sent (`ApiClient` option `signedBody`).
 - **Answer states**: wrong number (attempts left, input cleared), blocked after the 3rd wrong number, already answered, expired (server 410 or the local countdown), no longer waiting (404), network / 429 / cancelled biometric (message, the request stays, try again). One answer at a time (double taps do nothing).
 - **New phone** (`/approval-required`): `POST /auth/login` answers `approval_required` when the account already has a phone. The screen shows the number + countdown and polls `GET /auth/challenge-status` every 2.5 s with the `X-OneAuth-Challenge-Token` header (the token is memory only, never in a URL or log). Approved → the server hands out a registration ticket once → **Register this phone**. Denied / blocked / cancelled / expired → *Sign in again*. *Cancel* and *Use a recovery code* cancel the request (`DELETE /auth/challenge-status`, best effort). Offline → "Still trying…" until the deadline.
 - **Push**: Android: native FCM token (not an Expo push token), channel `approvals` (max importance, private on the lock screen), runtime permission on Android 13+ asked once (during registration, or on the first signed-in start). iOS: APNs device token, `time-sensitive` entitlement. The token goes with `POST /devices` at registration (no extra prompt) and later only when it changes (`PATCH /devices/me/push-token`, signed = one prompt; the last sent value is kept in SecureStore and wiped on sign-out). The push carries only the challenge id; tapping it opens the request (after the app lock); a push in the foreground shows a banner and refreshes an open Approvals tab. Without permission / FCM the Approvals tab still works (pull).
 - **Web preview**: no push in a browser; the Approvals tab has **Simulate incoming request** (local, nothing is sent or signed; the hint shows the number to type).
 - **FCM setup** (dev): Firebase console → project → add an Android app with the package from `APP_ANDROID_PACKAGE` → download `google-services.json` to a git-ignored place (e.g. `mobile/google-services.json`) → `GOOGLE_SERVICES_JSON=./google-services.json` in `mobile/.env` → `npx expo prebuild --clean`. Backend: a service-account JSON (Firebase → Project settings → Service accounts) at `FCM_SERVICE_ACCOUNT_PATH` + `FCM_PROJECT_ID` in `backend/.env`, and the worker running.
+
+## Backup, recovery and devices (Phase 5)
+
+Doc 3.17 / 3.18 / 4.7 / 4.8 / 9.8 / 9.12. Backend: `backend/src/backups`, `backend/src/recovery`, `backend/src/devices`. Phone UAT: [UAT-PHASE5.md](UAT-PHASE5.md).
+
+- **End-to-end encrypted backup** (Settings → *Encrypted backup*, `src/backup`, screens in `src/screens/BackupScreens.tsx`):
+  - A random 32-byte **backup key** encrypts the vault export (AES-256-GCM, aad `oneauth-backup-data-v1`; document `{format:'oneauth-backup', version:1, createdAt, entries}`).
+  - The backup key is wrapped (AES-256-GCM, aad `oneauth-backup-key-v1`, 60 bytes) with a key derived from the **backup passphrase**: **Argon2id m=19 MiB, t=2, p=1** (`@noble/hashes`, async with progress; scrypt N=2^15 accepted on restore). The passphrase is NFKC-normalised.
+  - The passphrase is **never stored or sent**. Only ciphertext, the wrapped key and the KDF parameters go to `PUT /backups` (device-signed, one prompt).
+  - A downloaded backup's KDF parameters are checked against an allow-list (no OOM / weak parameters from a hostile server).
+  - Passphrase rules: at least 14 characters, strength score ≥ 3 (repeats, sequences, service words, the user's name / email lower the score). There is a strength meter and a confirm field, and the user must tick "I understand it cannot be reset".
+  - Format version 1. A newer format or another cipher → "made by a newer version of OneAuth".
+- **Auto-backup**: every saved change (not lock / unlock) schedules **one** upload after 5 s (debounced).
+  - Offline / 5xx → retry after 30 s, 2 min, 10 min, and again when the phone is back online.
+  - A cancelled biometric prompt → waits for *Back up now*.
+  - 409 (a newer backup from another phone) → **conflict**: the user chooses *Restore and merge* or *Keep this phone's accounts* (overwrite). There is no automatic retry.
+  - 413 → "too large". The server keeps the newest **5** versions.
+- **Restore** (Settings, Accounts when the vault is damaged, or a version from the list):
+  1. The passphrase unwraps the key (wrong → "not correct", nothing changes).
+  2. A preview shows the version, date and account count.
+  3. The user picks **Add to this phone** (merge: duplicates by secret or issuer + name are skipped, an HOTP counter only moves forward) or **Replace** (with a confirmation).
+  - A damaged local vault (key missing / unreadable) offers only *Restore this backup*, which writes a new vault key.
+  - After a restore, backup is on with the same backup key; if the restored version is not the newest, the next upload continues from the newest.
+  - Downloads are device-signed and rate limited (10 / hour / device).
+- **Change passphrase**: same backup key, new salt. Old versions still open with the old passphrase.
+- **Turn off**: a signed `DELETE /backups` deletes **every** version, then the local key is deleted.
+- **Sign-out**: the backup key and settings are wiped with the session. *Sign out and keep accounts* (default) or *Sign out and erase accounts*.
+- **Devices**:
+  - a *This phone* badge (`isCurrent` from the server);
+  - rename (signed `PATCH /devices/:id`, 1–64 characters, no control characters);
+  - remove (signed).
+  - A removed phone gets `401 DEVICE_REVOKED` on its next call and **wipes itself**: vault, keys and session (`SessionEndReason 'device_revoked'`, "This phone was removed").
+- **Recovery**:
+  - Settings → *Recovery codes*: N of 10 left, a low warning at ≤ 2, regenerate with a confirmation (signed). The new codes are shown once.
+  - Settings → *Recovery requests*: my assisted-recovery requests; an unexpected one can be cancelled (signed).
+  - Lost phone without codes: Sign in → recovery → **Ask an administrator** (`POST /auth/recovery/request`; the same answer for any email). After a superadmin approves (not before 24 h), a one-time **recovery ticket** arrives by email and is used in the recovery screen's ticket mode (`recoveryTicket`, 4 × 5 characters). A cancel link in the email opens a backend HTML page.
+- **Web preview demo account** (browser only): *Preview signed-in screens (demo account)* on the Welcome screen uses an in-browser fake backend (`src/preview/previewBackend.ts`, no signatures, no real account). It runs the REAL vault + backup crypto, so devices, recovery codes / requests and backup can be clicked through. It refuses to start on Android / iOS.
+- **OpenAPI snapshot** for the contract test: `cd backend && npm run openapi:snapshot` (writes `mobile/test/contract/openapi.snapshot.json`).
+- **Android**: `allowBackup="false"` (Google auto-backup / adb backup never copies OneAuth data); iOS Keychain items are `THIS_DEVICE_ONLY`.
 
 ### APK for Appetize.io (virtual phone in the browser)
 
@@ -197,6 +236,23 @@ On Appetize: set a screen-lock PIN in the device settings first (otherwise the O
 ### Web preview (UI harness only — NOT secure)
 
 `npm run web:export` builds `dist/` (git-ignored); `npm run test:web` serves it on `127.0.0.1:5712` and runs Playwright (backend mocked with `page.route`). In the browser: SecureStore and the vault file fall back to `localStorage` (`*.web.ts`), the device key is a stub (local mode only), the app lock is skipped and a red **"WEB PREVIEW - not secure"** banner is always shown. A build with `EXPO_PUBLIC_APP_ENV=production` refuses to start on web. Phones never use these fallbacks (Metro picks `.web.ts` only for the web platform).
+
+## Stitch UI (design system)
+
+- Tokens: [`src/ui/theme.ts`](src/ui/theme.ts) — Stitch colours (dark obsidian hero + warm light), Inter / Source Code Pro (bundled via `@expo-google-fonts/*`, loaded in `app/_layout.tsx` while the splash is up), radius 12/14/20/24, 48 dp touch targets. Old token names are kept as aliases.
+- Components: [`src/ui/components.tsx`](src/ui/components.tsx) (Button, TextField, InfoBox, EmptyState …), [`src/ui/kit.tsx`](src/ui/kit.tsx) (Card, Badge, ListRow, IconButton, Fab, Sheet, Dialog, Skeleton, OtpBoxes, SearchField, ScreenHeader, StatusHero), [`src/ui/otpComponents.tsx`](src/ui/otpComponents.tsx) (CountdownRing, ProgressRing, Toast). Icons: `lucide-react-native`.
+- Countdown ring: ONE `Animated.Value` per TOTP period ([`src/otp/ringClock.ts`](src/otp/ringClock.ts)) driven by the shared second ticker; one linear native-driver animation per period roll (two clipped half rings rotated — transforms only), re-synced on foreground, per-second jumps with "reduce motion". Last 5 s red, pulse on a new code, haptics on copy / next HOTP code.
+- Screen map + the list of Stitch elements we did not build: `docs/stitch-compare-mobile/README.md` (local only, git-ignored). Screenshots: `npm run web:export` then `STITCH_SCREENSHOTS=1 npx playwright test e2e/stitch-screens.spec.ts`.
+
+## Security hardening (Phase 7)
+
+- **Integrity evidence at registration** ([`src/security/integrity.ts`](src/security/integrity.ts), `@expo/app-integrity` **58.0.2 exact**): Android sends a Play Integrity token (Standard request, `requestHash = hex(SHA-256("ONEAUTH-INTEGRITY-V1
+" + nonce))`, needs `EXPO_PUBLIC_PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`) plus the Keystore **key-attestation chain of the device key** (challenge = nonce, via `modules/device-key`); iOS sends an App Attest object + key id (challenge = nonce; entitlement from `APP_ATTEST_ENV`). The app never judges "rooted" itself: the server verifies and applies the admin policy. Failures are swallowed (no evidence ⇒ server policy decides).
+- **Signals**: the server's verdict (`attestationStatus`) + mode (`GET /app/config`) drive the UI — monitor ⇒ warning banner on Codes / Settings; enforce ⇒ approvals, backup and recovery-request screens show "Blocked on this phone" (the server refuses them too); registration refused with `ATTESTATION_FAILED` shows a clear message.
+- **Certificate pinning** ([`src/security/pinning.ts`](src/security/pinning.ts), `react-native-ssl-public-key-pinning` **1.2.6 exact**): `EXPO_PUBLIC_CERT_PINNING=on` + ≥ 2 SPKI SHA-256 pins (current + backup), **default off**. Pins are installed before the first request (the ApiClient hook waits); `GET /app/config` is then read over the pinned channel and can switch pinning off (remote kill-switch) or add rotation pins. A pinning build whose native module is missing fails closed. Not available in Expo Go / web.
+- **Force update**: every API call carries `X-App-Version` / `X-App-Platform`; any 426 `APP_UPDATE_REQUIRED` switches the whole app to the update screen, and the startup `/app/config` check does the same proactively.
+- **Platform**: Android release has no cleartext (only the debug manifests allow it), `allowBackup=false`, minSdk 24 / targetSdk 36; iOS ATS on (`NSAllowsArbitraryLoads=false`, local networking only in non-production builds); FLAG_SECURE on code / recovery / backup / scan screens, iOS app-switcher blur for the whole app; no OTA (`expo-updates` is not installed).
+- Review details: [`docs/SECURITY-REVIEW.md`](../docs/SECURITY-REVIEW.md) (MASVS table).
 
 ## Security notes
 

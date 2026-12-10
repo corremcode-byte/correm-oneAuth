@@ -41,7 +41,50 @@ function apnsMode(): 'development' | 'production' {
   return mode;
 }
 
+/** Dynamic read (bundlers inline static `process.env.EXPO_PUBLIC_*` reads). */
+function envValue(name: string): string {
+  return process.env[name]?.trim() ?? '';
+}
+
+/**
+ * Phase 7: App Attest environment (entitlement). `production` for store /
+ * TestFlight builds, `development` for dev-client builds.
+ */
+function appAttestEnvironment(): 'development' | 'production' {
+  const value = process.env.APP_ATTEST_ENV?.trim() || 'development';
+  if (value !== 'development' && value !== 'production') {
+    throw new Error(`APP_ATTEST_ENV must be development or production (got "${value}")`);
+  }
+  return value;
+}
+
+/**
+ * Release-build guard (EAS cloud builds of the preview / production
+ * profiles): the API URL is baked into the JS bundle at build time, and an
+ * Android RELEASE build blocks cleartext HTTP. Fail the build early with a
+ * clear message instead of shipping an APK that cannot reach the server.
+ * Development (debug / dev-client) builds may use a LAN http:// URL.
+ * See docs/APK-BUILD.md (Cloudflare Tunnel gives an https URL for testing).
+ */
+export function assertReleaseApiUrl(env: Record<string, string | undefined> = process.env): void {
+  if (env.EAS_BUILD !== 'true') return;
+  const appEnv = env.EXPO_PUBLIC_APP_ENV?.trim() || 'development';
+  if (appEnv === 'development') return;
+  const url = env.EXPO_PUBLIC_API_BASE_URL?.trim() ?? '';
+  if (!url) {
+    throw new Error(
+      `EXPO_PUBLIC_API_BASE_URL is not set for the "${appEnv}" build. Set it as an EAS environment variable (docs/APK-BUILD.md).`,
+    );
+  }
+  if (!url.startsWith('https://')) {
+    throw new Error(
+      `EXPO_PUBLIC_API_BASE_URL must be https:// for a "${appEnv}" (release) build: Android release builds block cleartext HTTP. Use a Cloudflare Tunnel / VPS https URL (docs/APK-BUILD.md).`,
+    );
+  }
+}
+
 export default ({ config }: ConfigContext): ExpoConfig => {
+  assertReleaseApiUrl();
   const bundleId = identifier('APP_BUNDLE_ID', 'com.correm.oneauth.dev');
   const androidPackage = identifier(
     'APP_ANDROID_PACKAGE',
@@ -72,11 +115,19 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         NSCameraUsageDescription:
           'OneAuth uses the camera to scan account QR codes.',
         ITSAppUsesNonExemptEncryption: false,
+        // Phase 7 (MASVS-NETWORK): ATS on — no arbitrary HTTP loads. Local
+        // networking is allowed only for development builds (LAN backend).
+        NSAppTransportSecurity: {
+          NSAllowsArbitraryLoads: false,
+          NSAllowsLocalNetworking: envValue('EXPO_PUBLIC_APP_ENV') !== 'production',
+        },
       },
       ...(linkHost ? { associatedDomains: [`applinks:${linkHost}`] } : {}),
       // Phase 4: approval pushes use interruption-level "time-sensitive".
       entitlements: {
         'com.apple.developer.usernotifications.time-sensitive': true,
+        // Phase 7: App Attest (@expo/app-integrity has no config plugin).
+        'com.apple.developer.devicecheck.appattest-environment': appAttestEnvironment(),
       },
     },
     android: {
@@ -139,6 +190,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       'expo-splash-screen',
+      // Stitch fonts are loaded at runtime from the bundled @expo-google-fonts
+      // assets (src/ui/fonts.ts); the plugin is what `expo install` asks for.
+      'expo-font',
     ],
     experiments: { typedRoutes: true },
     extra: {

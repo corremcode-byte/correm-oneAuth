@@ -13,8 +13,12 @@
         "APP_ANDROID_PACKAGE": "com.correm.oneauth.dev",
         "APP_DISPLAY_NAME": "OneAuth Dev"
       },
-      "android": { "buildType": "apk" },
-      "ios": { "resourceClass": "default" }
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "resourceClass": "default"
+      }
     },
     "preview": {
       "distribution": "internal",
@@ -24,7 +28,9 @@
         "APP_ANDROID_PACKAGE": "com.correm.oneauth.preview",
         "APP_DISPLAY_NAME": "OneAuth Preview"
       },
-      "android": { "buildType": "apk" }
+      "android": {
+        "buildType": "apk"
+      }
     },
     "production": {
       "autoIncrement": true,
@@ -33,6 +39,9 @@
         "APP_BUNDLE_ID": "com.correm.oneauth",
         "APP_ANDROID_PACKAGE": "com.correm.oneauth",
         "APP_DISPLAY_NAME": "OneAuth"
+      },
+      "android": {
+        "buildType": "app-bundle"
       }
     }
   },

@@ -56,6 +56,34 @@ export const AUTH_RATE_LIMITS = {
   challengeStatus: [{ by: ['ip'], limit: 90, windowSeconds: 60 }],
   pushToken: [{ by: ['device'], limit: 10, windowSeconds: 60 }],
   admin: [{ by: ['user'], limit: 120, windowSeconds: 60 }],
+  // Phase 6: web admin sign-in (doc 9.9 / 9.10)
+  adminLogin: [
+    { by: ['ip'], limit: 10, windowSeconds: 60 },
+    { by: ['ip', 'account'], limit: 5, windowSeconds: 60 },
+    { by: ['account'], limit: 20, windowSeconds: 3_600 },
+  ],
+  adminChallengeStatus: [{ by: ['ip'], limit: 90, windowSeconds: 60 }],
+  adminFallback: [{ by: ['ip'], limit: 5, windowSeconds: 60 }],
+  adminReauth: [{ by: ['user'], limit: 10, windowSeconds: 300 }],
+  adminExport: [{ by: ['user'], limit: 5, windowSeconds: 300 }],
+  // Phase 5: backups (doc 9.8 "rate-limit backup downloads"), recovery, devices
+  backupUpload: [
+    { by: ['device'], limit: 10, windowSeconds: 60 },
+    { by: ['user'], limit: 120, windowSeconds: 3_600 },
+  ],
+  backupDownload: [
+    { by: ['device'], limit: 10, windowSeconds: 3_600 },
+    { by: ['user'], limit: 30, windowSeconds: 86_400 },
+  ],
+  backupRead: [{ by: ['user'], limit: 60, windowSeconds: 60 }],
+  backupDelete: [{ by: ['device'], limit: 5, windowSeconds: 3_600 }],
+  recoveryRequest: [
+    { by: ['ip'], limit: 5, windowSeconds: 60 },
+    { by: ['account'], limit: 3, windowSeconds: 86_400 },
+  ],
+  recoveryCancel: [{ by: ['ip'], limit: 10, windowSeconds: 60 }],
+  // Phase 7: public mobile bootstrap config (min version, TLS pins)
+  appConfig: [{ by: ['ip'], limit: 60, windowSeconds: 60 }],
 } as const satisfies Record<string, readonly RateLimitRule[]>;
 
 export type AuthRateLimitName = keyof typeof AUTH_RATE_LIMITS;

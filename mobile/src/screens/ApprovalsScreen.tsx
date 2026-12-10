@@ -1,4 +1,5 @@
 import { useRouter } from 'expo-router';
+import { BellRing, ChevronRight, Monitor, RefreshCw } from 'lucide-react-native';
 import { useCallback, useEffect } from 'react';
 import { Pressable, View } from 'react-native';
 import { isWebPreview } from '../config/webPreview';
@@ -25,16 +26,19 @@ import {
   LoadingView,
   Screen,
 } from '../ui/components';
+import { Badge, CodeCardSkeleton, cardShadow } from '../ui/kit';
+import { RequestTime } from '../ui/RequestTime';
 import { useTheme } from '../ui/theme';
 
 /**
  * Approvals tab (Phase 4): sign-in requests waiting on this phone.
  * Loaded on the first visit, on pull-to-refresh / Refresh, and when a push
- * arrives while the app is open. Each load is ONE device-signed request
- * (one biometric prompt), so the list is never polled in the background.
+ * arrives while the app is open. Loading is a plain bearer GET (no biometric
+ * prompt); only answering a request asks for the fingerprint / PIN.
  */
 export default function ApprovalsScreen() {
   const router = useRouter();
+  const t = useTheme();
   const status = useAuthStore((s) => s.status);
   const items = useApprovalsStore((s) => s.items);
   const load = useApprovalsStore((s) => s.load);
@@ -62,6 +66,7 @@ export default function ApprovalsScreen() {
           testID="approvals-local"
           title="No sign-in requests"
           message="Sign in to approve sign-ins from this phone. In local mode there is nothing to approve."
+          icon={<BellRing size={32} color={t.colors.primary} strokeWidth={1.75} />}
         />
       </Screen>
     );
@@ -74,7 +79,10 @@ export default function ApprovalsScreen() {
       refreshing={loading && items.length > 0}
       onRefresh={signedIn ? refresh : undefined}
     >
-      <AppText variant="heading">Sign-in requests</AppText>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: t.spacing.sm }}>
+        <AppText variant="heading">Sign-in requests</AppText>
+        {items.length > 0 ? <Badge label={`${items.length} pending`} tone="primary" testID="approvals-count" /> : null}
+      </View>
       {web ? (
         <InfoBox testID="approvals-web-note">
           <AppText>
@@ -92,7 +100,10 @@ export default function ApprovalsScreen() {
         </InfoBox>
       ) : null}
       {loading && items.length === 0 ? (
-        <LoadingView label="Checking for sign-in requests" />
+        <View style={{ gap: t.spacing.gutter }}>
+          <LoadingView label="Checking for sign-in requests" />
+          <CodeCardSkeleton />
+        </View>
       ) : null}
       {load === 'error' ? (
         <View style={{ gap: 8 }}>
@@ -109,6 +120,7 @@ export default function ApprovalsScreen() {
           testID="approvals-empty"
           title="No sign-in requests"
           message="When you sign in somewhere else, the request shows up here and as a notification."
+          icon={<BellRing size={32} color={t.colors.primary} strokeWidth={1.75} />}
         />
       ) : null}
       {items.map((item) => (
@@ -121,6 +133,7 @@ export default function ApprovalsScreen() {
           onPress={refresh}
           disabled={loading}
           testID="approvals-refresh"
+          icon={<RefreshCw size={16} color={t.colors.primary} strokeWidth={2} />}
         />
       ) : null}
     </Screen>
@@ -144,26 +157,51 @@ function RequestRow({
       accessibilityHint="Opens the request"
       onPress={onPress}
       testID={`approval-item-${item.id}`}
-      style={({ pressed }) => ({
-        padding: t.spacing.md,
-        gap: t.spacing.xs,
-        borderRadius: t.radius.md,
-        borderWidth: 1,
-        borderColor: t.colors.border,
-        backgroundColor: t.colors.surface,
-        opacity: pressed ? 0.85 : 1,
-        minHeight: t.minTouch,
-      })}
+      style={({ pressed }) => [
+        {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: t.spacing.gutter,
+          padding: t.spacing.md,
+          borderRadius: t.radius.card,
+          borderWidth: 1,
+          borderColor: left > 0 && left <= 30 ? t.colors.warning : t.colors.hairline,
+          backgroundColor: t.colors.surface,
+          opacity: pressed ? 0.85 : 1,
+          minHeight: t.minTouch,
+        },
+        cardShadow(t),
+      ]}
     >
-      <AppText style={{ fontWeight: '700' }}>
-        {applicationLabel(item.requestingApplication)}
-      </AppText>
-      <AppText variant="muted">
-        {item.context.browser} · {item.context.location}
-      </AppText>
-      <AppText variant="small" testID={`approval-item-countdown-${item.id}`}>
-        {left > 0 ? `Expires in ${formatCountdown(left)}` : 'Expired'}
-      </AppText>
+      <View
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: t.radius.button,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: t.colors.primaryContainer,
+        }}
+      >
+        <Monitor size={22} color={t.colors.primary} strokeWidth={1.75} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <AppText variant="label" numberOfLines={1}>
+          {applicationLabel(item.requestingApplication)}
+        </AppText>
+        <AppText variant="small" numberOfLines={1}>
+          {item.context.browser} · {item.context.location}
+        </AppText>
+        <RequestTime createdAt={item.createdAt} testID={`approval-item-time-${item.id}`} />
+        <AppText
+          variant="small"
+          testID={`approval-item-countdown-${item.id}`}
+          style={{ fontVariant: ['tabular-nums'], fontFamily: t.family.semibold, color: left > 0 ? t.colors.primary : t.colors.danger }}
+        >
+          {left > 0 ? `Expires in ${formatCountdown(left)}` : 'Expired'}
+        </AppText>
+      </View>
+      <ChevronRight size={20} color={t.colors.textMuted} strokeWidth={1.75} />
     </Pressable>
   );
 }

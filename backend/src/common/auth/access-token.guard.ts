@@ -37,6 +37,10 @@ export class AccessTokenGuard implements CanActivate {
         user: { select: { id: true, email: true, role: true, status: true } },
       },
     });
+    // Phase 5: a valid token of a revoked device gets the wipe signal.
+    if (device?.userId === claims.sub && device.status === 'revoked') {
+      throw ApiError.deviceRevoked();
+    }
     if (
       !device ||
       device.userId !== claims.sub ||

@@ -14,7 +14,9 @@ import { REDIS_CLIENT } from '../redis/redis.module.js';
  * noop     - decoy for enumeration safety (e.g. sign-up with an existing email):
  *            behaves like a real OTP but can never be verified
  */
-export type OtpPurpose = 'login' | 'register' | 'recovery' | 'noop';
+/** Phase 6: `admin_login` = web admin recovery-code fallback (never valid on /auth/verify-otp). */
+export type OtpPurpose =
+  'login' | 'register' | 'recovery' | 'admin_login' | 'noop';
 
 export interface OtpCreated {
   otpId: string;

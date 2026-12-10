@@ -10,6 +10,7 @@ import {
   PERIOD_MIN,
   type OtpAccountInput,
 } from '../otp/types';
+import { BackupError, DATA_AAD } from '../backup/format';
 import { AeadAuthError, KEY_BYTES, type Aead } from './aead';
 import { base64ToBytes, bytesToBase64 } from './base64';
 import type { VaultFileStore } from './fileStore';
@@ -44,7 +45,7 @@ export type VaultErrorKind =
 const MESSAGES: Record<VaultErrorKind, string> = {
   locked: 'Unlock OneAuth to see your codes.',
   key_missing:
-    'Your saved accounts cannot be opened on this phone because their encryption key is missing. Restoring from a backup will be possible in a later update.',
+    'Your saved accounts cannot be opened on this phone because their encryption key is missing. If backup was on, restore them from your backup.',
   tampered:
     'Your saved accounts could not be verified: the stored data was changed or damaged. They were not opened, to keep you safe.',
   corrupt: 'Your saved accounts are damaged and cannot be read.',
@@ -127,6 +128,39 @@ const documentSchema = z.object({
   entries: z.array(entrySchema).max(10_000),
 });
 
+/** Phase 5: plaintext of an end-to-end encrypted backup (inside DATA_AAD AES-GCM). */
+const BACKUP_DOC_FORMAT = 'oneauth-backup';
+const BACKUP_DOC_VERSION = 1;
+const backupHeaderSchema = z.object({
+  format: z.literal(BACKUP_DOC_FORMAT),
+  version: z.number().int().min(1),
+});
+const backupDocSchema = z.object({
+  format: z.literal(BACKUP_DOC_FORMAT),
+  version: z.literal(BACKUP_DOC_VERSION),
+  createdAt: z.number(),
+  entries: z.array(entrySchema).max(10_000),
+});
+
+export type RestoreMode = 'merge' | 'replace';
+
+export interface BackupPreview {
+  accountCount: number;
+  createdAt: number;
+}
+
+export interface RestoreSummary {
+  mode: RestoreMode;
+  /** Accounts added to this phone. */
+  added: number;
+  /** Existing accounts whose HOTP counter moved forward. */
+  updated: number;
+  /** Backup accounts already on this phone (same secret or same issuer + name). */
+  skipped: number;
+  /** Accounts on this phone afterwards. */
+  total: number;
+}
+
 interface Unlocked {
   key: Uint8Array;
   entries: VaultEntry[];
@@ -177,6 +211,7 @@ export class VaultService {
   private readonly secretCache = new Map<string, Uint8Array>();
   private readonly codeCache = new Map<string, { step: number; codes: TotpCodes }>();
   private readonly now: () => number;
+  private revision = 0;
 
   constructor(private readonly deps: VaultDeps) {
     this.now = deps.now ?? Date.now;
@@ -191,6 +226,15 @@ export class VaultService {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Phase 5: increases on every successful write of the accounts (add, edit,
+   * delete, reorder, HOTP counter, restore). Auto-backup compares it so a
+   * plain lock/unlock does not upload anything.
+   */
+  contentRevision(): number {
+    return this.revision;
   }
 
   private notify(): void {
@@ -332,6 +376,7 @@ export class VaultService {
       if (this.state === st) {
         st.entries = next;
         this.codeCache.clear();
+        this.revision += 1;
         this.notify();
       }
       return result;
@@ -411,6 +456,7 @@ export class VaultService {
       if (this.state === st) {
         st.entries = next;
         this.hotpShown.set(id, code);
+        this.revision += 1;
         this.notify();
       }
       return code;
@@ -548,4 +594,185 @@ export class VaultService {
       };
     });
   }
+
+  // ----------------------------------------------- Phase 5: backup / restore
+
+  /**
+   * The current accounts as an encrypted backup document (AES-256-GCM with
+   * the BACKUP key, aad "oneauth-backup-data-v1"). Secrets never leave this
+   * class in clear: the caller only gets ciphertext.
+   */
+  exportBackup(backupKey: Uint8Array): Promise<{ ciphertext: Uint8Array; accountCount: number }> {
+    return this.serial(async () => {
+      const st = this.state;
+      if (!st) throw new BackupError('locked');
+      const doc = {
+        format: BACKUP_DOC_FORMAT,
+        version: BACKUP_DOC_VERSION,
+        createdAt: this.now(),
+        entries: st.entries,
+      };
+      const plain = asciiBytes(asciiJson(doc));
+      try {
+        const ciphertext = await this.deps.aead.seal(backupKey, plain, DATA_AAD);
+        return { ciphertext, accountCount: st.entries.length };
+      } finally {
+        plain.fill(0);
+      }
+    });
+  }
+
+  private async openBackupDoc(backupKey: Uint8Array, ciphertext: Uint8Array) {
+    let plain: Uint8Array;
+    try {
+      plain = await this.deps.aead.open(backupKey, ciphertext, DATA_AAD);
+    } catch {
+      // The wrapped key opened (right passphrase) but the data does not: damaged / tampered.
+      throw new BackupError('corrupt');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(bytesToAscii(plain));
+    } catch {
+      throw new BackupError('corrupt');
+    } finally {
+      plain.fill(0);
+    }
+    const header = backupHeaderSchema.safeParse(raw);
+    if (!header.success) throw new BackupError('corrupt');
+    if (header.data.version > BACKUP_DOC_VERSION) throw new BackupError('unsupported_format');
+    const doc = backupDocSchema.safeParse(raw);
+    if (!doc.success) throw new BackupError('corrupt');
+    try {
+      for (const entry of doc.data.entries) decodeBase32(entry.secret);
+    } catch {
+      throw new BackupError('corrupt');
+    }
+    return doc.data as { createdAt: number; entries: VaultEntry[] };
+  }
+
+  /** Decrypts and validates a backup without changing anything (count + date only). */
+  async inspectBackup(backupKey: Uint8Array, ciphertext: Uint8Array): Promise<BackupPreview> {
+    const doc = await this.openBackupDoc(backupKey, ciphertext);
+    return { accountCount: doc.entries.length, createdAt: doc.createdAt };
+  }
+
+  /**
+   * Restores a backup into this phone's vault.
+   * - merge: keeps every local account, adds the ones the phone does not have
+   *   (duplicate = same secret, or same issuer + account name); an HOTP
+   *   counter only ever moves forward.
+   * - replace: the vault becomes exactly the backup.
+   * `discardUnreadable` (replace only) is the "my local vault is damaged"
+   * path: when the vault cannot be opened (key missing / tampered /
+   * corrupt), a NEW vault key is created and the unreadable data is
+   * overwritten. Without it a locked vault is never touched.
+   */
+  restoreBackup(
+    backupKey: Uint8Array,
+    ciphertext: Uint8Array,
+    mode: RestoreMode,
+    options: { discardUnreadable?: boolean } = {},
+  ): Promise<RestoreSummary> {
+    return this.serial(async () => {
+      const doc = await this.openBackupDoc(backupKey, ciphertext);
+      const incoming = sorted(doc.entries);
+      const st = this.state;
+
+      if (!st) {
+        if (mode !== 'replace' || !options.discardUnreadable) throw new BackupError('locked');
+        const next = renumber(uniqueIds(incoming, new Set(), this.deps.randomBytes));
+        const key = this.deps.randomBytes(KEY_BYTES);
+        try {
+          await this.deps.keys.setVaultKey(bytesToBase64(key));
+        } catch {
+          throw new VaultError('storage');
+        }
+        const copy = key.slice();
+        try {
+          await this.persist(copy, next);
+        } finally {
+          copy.fill(0);
+        }
+        this.state = { key, entries: next };
+        this.revision += 1;
+        this.notify();
+        return { mode, added: next.length, updated: 0, skipped: 0, total: next.length };
+      }
+
+      let entries: VaultEntry[];
+      let added = 0;
+      let updated = 0;
+      let skipped = 0;
+      if (mode === 'replace') {
+        entries = uniqueIds(incoming, new Set(), this.deps.randomBytes);
+        added = entries.length;
+      } else {
+        entries = [...st.entries];
+        const ids = new Set(entries.map((e) => e.id));
+        let order = entries.length;
+        for (const entry of incoming) {
+          const issuer = foldText(entry.issuer);
+          const name = foldText(entry.accountName);
+          const index = entries.findIndex(
+            (e) =>
+              e.secret === entry.secret ||
+              (foldText(e.issuer) === issuer && foldText(e.accountName) === name),
+          );
+          const existing = index >= 0 ? entries[index]! : null;
+          if (existing) {
+            if (
+              existing.type === 'hotp' &&
+              entry.type === 'hotp' &&
+              existing.secret === entry.secret &&
+              entry.counter > existing.counter
+            ) {
+              entries[index] = { ...existing, counter: entry.counter };
+              updated += 1;
+            } else {
+              skipped += 1;
+            }
+            continue;
+          }
+          const id = ids.has(entry.id) ? hex(this.deps.randomBytes(16)) : entry.id;
+          ids.add(id);
+          entries.push({ ...entry, id, sortOrder: order });
+          order += 1;
+          added += 1;
+        }
+      }
+
+      const next = renumber(sorted(entries));
+      const key = st.key.slice();
+      try {
+        await this.persist(key, next);
+      } finally {
+        key.fill(0);
+      }
+      if (this.state === st) {
+        st.entries = next;
+        this.codeCache.clear();
+        this.hotpShown.clear();
+        for (const bytes of this.secretCache.values()) bytes.fill(0);
+        this.secretCache.clear();
+        this.removed.clear();
+        this.revision += 1;
+        this.notify();
+      }
+      return { mode, added, updated, skipped, total: next.length };
+    });
+  }
+}
+
+/** Backup entries keep their ids unless one is taken (or repeated in the backup). */
+function uniqueIds(
+  entries: readonly VaultEntry[],
+  taken: Set<string>,
+  randomBytes: (n: number) => Uint8Array,
+): VaultEntry[] {
+  return entries.map((entry) => {
+    const id = taken.has(entry.id) ? hex(randomBytes(16)) : entry.id;
+    taken.add(id);
+    return id === entry.id ? entry : { ...entry, id };
+  });
 }

@@ -6,7 +6,10 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { AccountsModule } from './accounts/accounts.module.js';
 import { AdminApiModule } from './admin-api/admin-api.module.js';
+import { AdminAuthModule } from './admin-auth/admin-auth.module.js';
+import { AppClientModule } from './app-client/app-client.module.js';
 import { AuditModule } from './audit/audit.module.js';
+import { BackupsModule } from './backups/backups.module.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { validateEnv, type Env } from './config/env.schema.js';
 import { DevicesModule } from './devices/devices.module.js';
@@ -18,6 +21,7 @@ import { parseRedisUrl } from './redis/redis-url.js';
 import { RateLimitModule } from './rate-limit/rate-limit.module.js';
 import { RedisThrottlerStorage } from './rate-limit/redis-throttler.storage.js';
 import { RedisModule } from './redis/redis.module.js';
+import { RiskModule } from './risk/risk.module.js';
 
 @Module({
   imports: [
@@ -76,6 +80,11 @@ import { RedisModule } from './redis/redis.module.js';
     AccountsModule,
     DevicesModule,
     AdminApiModule,
+    AdminAuthModule,
+    BackupsModule,
+    // Phase 7: risk / abuse rules, force update + mobile bootstrap config
+    RiskModule,
+    AppClientModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

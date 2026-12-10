@@ -30,7 +30,11 @@ describe('registerThisDevice', () => {
       ticket: { registrationTicket: TICKET, nonce: NONCE },
     });
 
-    expect(result).toEqual({ deviceId: deviceView().id, recoveryCodes: ['AAAAA-BBBBB'] });
+    expect(result).toEqual({
+      deviceId: deviceView().id,
+      attestationStatus: deviceView().attestationStatus,
+      recoveryCodes: ['AAAAA-BBBBB'],
+    });
     const [req] = ctx.backend.calls('POST /devices');
     const body = req!.body as Record<string, string>;
     // Strict backend schema (unknown fields -> 400) accepts the exact body.

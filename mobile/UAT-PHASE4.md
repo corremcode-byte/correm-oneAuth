@@ -34,7 +34,7 @@ Write PASS / FAIL and a note in the last column of each step.
 |---|---|---|---|
 | 5 | On phone B, sign in with the same account. | Phone B shows **"Waiting for approval on your other phone"** with a big 2-digit number and **Expires in 2:00** counting down. No OTP email is sent. | |
 | 6 | Phone A, app in the foreground. | Within a few seconds a banner appears: **OneAuth — Approve sign-in request**. It shows no number, email or IP. | |
-| 7 | Tap the banner. | The request screen opens and shows **Add a new phone to your account?**, *OneAuth app on a new phone*, *OneAuth app on Android (model)*, the location, the time and the countdown. | |
+| 7 | Tap the banner. | No fingerprint prompt yet. The request screen opens and shows **Add a new phone to your account?**, *OneAuth app on a new phone*, *OneAuth app on Android (model)*, the location, the time and the countdown. | |
 | 8 | Type the number shown on phone B, tap **Approve**, confirm with fingerprint. | **Exactly one** fingerprint prompt, then **Approved**. | |
 | 9 | Phone B. | Within about 3 s it moves to **Register this phone**. Register it with fingerprint; phone B reaches the Accounts tab. | |
 | 10 | Phone A → Settings → Devices. | Both phones are listed. | |
@@ -73,7 +73,7 @@ Start each row with a fresh sign-in on phone B: sign out on phone B, or remove p
 
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 29 | Settings → Apps → OneAuth → turn **notifications off** on phone A. Sign in on phone B. Open the **Approvals** tab on phone A and pull to refresh. | The request is listed (one fingerprint prompt to load). Approving works. | |
+| 29 | Settings → Apps → OneAuth → turn **notifications off** on phone A. Sign in on phone B. Open the **Approvals** tab on phone A and pull to refresh. | The request is listed **without** any fingerprint prompt. Approving asks for the fingerprint once and works. | |
 | 30 | Start 4 sign-ins on phone B within 2 minutes (Cancel is not pressed, so each stays open). | The 4th shows "Too many attempts. Try again later." (server 429 `TOO_MANY_PENDING_CHALLENGES`). | |
 | 31 | Phone A: remove phone A's own push permission in Settings, then reopen the app. | No crash. Approvals still work by pull (step 29). | |
 | 32 | Biometric prompt on Approve → tap **Cancel**. | "Confirmation cancelled." message. Nothing is sent and the request stays open. | |

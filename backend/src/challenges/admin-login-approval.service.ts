@@ -11,6 +11,8 @@ export interface AdminLoginChallenge {
   number: string;
   expiresAt: string;
   expiresIn: number;
+  /** Phase 6: secret the browser polls with (only when requested). */
+  pollToken?: string;
 }
 
 /**
@@ -29,6 +31,7 @@ export class AdminLoginApprovalService {
   async createLoginChallenge(
     userId: string,
     ctx: RequestContext,
+    options: { withPollToken?: boolean } = {},
   ): Promise<AdminLoginChallenge> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -50,17 +53,19 @@ export class AdminLoginApprovalService {
         'Register the OneAuth app on your phone first: admin sign-in needs approval from it.',
         { reason: 'no_active_device' },
       );
-    const { challenge } = await this.challenges.create({
+    const { challenge, pollToken } = await this.challenges.create({
       userId,
       type: 'login_admin',
       requestingApplication: 'oneauth-admin',
       ctx,
+      ...(options.withPollToken ? { withPollToken: true } : {}),
     });
     return {
       challengeId: challenge.id,
       number: challenge.number,
       expiresAt: new Date(challenge.expiresAt).toISOString(),
       expiresIn: Math.ceil((challenge.expiresAt - Date.now()) / 1000),
+      ...(pollToken ? { pollToken } : {}),
     };
   }
 

@@ -32,12 +32,9 @@ export function parseConfig(raw: Record<string, unknown>): AppConfig {
   }
 
   const timeoutRaw = raw.VITE_API_TIMEOUT_MS;
-  const timeout =
-    timeoutRaw === undefined || timeoutRaw === '' ? 10_000 : Number(timeoutRaw);
+  const timeout = timeoutRaw === undefined || timeoutRaw === '' ? 10_000 : Number(timeoutRaw);
   if (!Number.isInteger(timeout) || timeout < 1_000 || timeout > 60_000) {
-    throw new ConfigError(
-      'VITE_API_TIMEOUT_MS must be an integer between 1000 and 60000.',
-    );
+    throw new ConfigError('VITE_API_TIMEOUT_MS must be an integer between 1000 and 60000.');
   }
 
   return {

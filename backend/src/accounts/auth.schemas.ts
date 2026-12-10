@@ -62,7 +62,18 @@ export const recoveryUseSchema = z
   .object({
     email: emailField,
     password,
-    recoveryCode: z.string().trim().min(10).max(20),
+    recoveryCode: z.string().trim().min(10).max(20).optional(),
+    /** Phase 5: one-time ticket from an approved assisted recovery (doc 4.8). */
+    recoveryTicket: z.string().trim().min(20).max(30).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) =>
+      (input.recoveryCode === undefined) !==
+      (input.recoveryTicket === undefined),
+    {
+      message: 'send exactly one of recoveryCode or recoveryTicket',
+      path: ['recoveryCode'],
+    },
+  );
 export type RecoveryUseInput = z.output<typeof recoveryUseSchema>;

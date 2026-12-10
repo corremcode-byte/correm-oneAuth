@@ -8,11 +8,13 @@ import { toDeviceKeyError } from './deviceKeyErrors';
  * the UI can react (invalidated -> sign in again, canceled -> stay, …).
  */
 export const nativeDeviceKey: DeviceKeyProvider = {
-  async generateKey() {
+  async generateKey(options) {
     try {
       return await DeviceKey.generateKey({
         requireUserAuthentication: true,
         invalidateOnBiometricEnrollment: true,
+        // Phase 7 (Android): Keystore key attestation bound to the nonce.
+        ...(options?.attestationChallenge ? { attestationChallenge: options.attestationChallenge } : {}),
       });
     } catch (error) {
       throw toDeviceKeyError(error);
@@ -35,6 +37,13 @@ export const nativeDeviceKey: DeviceKeyProvider = {
   async deleteKey() {
     try {
       await DeviceKey.deleteKey();
+    } catch (error) {
+      throw toDeviceKeyError(error);
+    }
+  },
+  async getAttestationChain() {
+    try {
+      return await DeviceKey.getAttestationChain();
     } catch (error) {
       throw toDeviceKeyError(error);
     }

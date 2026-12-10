@@ -37,11 +37,11 @@ describe('MaintenanceProcessor', () => {
     vi.useRealTimers();
   });
 
-  it('registers 3 UTC job schedulers and adds an immediate run of each job', async () => {
+  it('registers 5 UTC job schedulers and adds an immediate run of each job', async () => {
     const c = setup();
     await c.processor.registerSchedules();
 
-    expect(c.queue.upsertJobScheduler).toHaveBeenCalledTimes(3);
+    expect(c.queue.upsertJobScheduler).toHaveBeenCalledTimes(5);
     expect(c.queue.upsertJobScheduler).toHaveBeenNthCalledWith(
       1,
       MaintenanceJob.AUDIT_PARTITIONS,
@@ -60,12 +60,25 @@ describe('MaintenanceProcessor', () => {
       { pattern: '45 3 * * *', tz: 'UTC' },
       { name: MaintenanceJob.TOKEN_CLEANUP, opts: JOB_OPTS },
     );
+    // Phase 5
+    expect(c.queue.upsertJobScheduler).toHaveBeenNthCalledWith(
+      4,
+      MaintenanceJob.BACKUP_PRUNE,
+      { pattern: '30 4 * * *', tz: 'UTC' },
+      { name: MaintenanceJob.BACKUP_PRUNE, opts: JOB_OPTS },
+    );
+    expect(c.queue.upsertJobScheduler).toHaveBeenNthCalledWith(
+      5,
+      MaintenanceJob.RECOVERY_EXPIRY,
+      { pattern: '*/15 * * * *', tz: 'UTC' },
+      { name: MaintenanceJob.RECOVERY_EXPIRY, opts: JOB_OPTS },
+    );
 
-    expect(c.queue.add).toHaveBeenCalledTimes(3);
+    expect(c.queue.add).toHaveBeenCalledTimes(5);
     for (const schedule of MAINTENANCE_SCHEDULES) {
       expect(c.queue.add).toHaveBeenCalledWith(schedule.name, {}, JOB_OPTS);
     }
-    expect(c.log).toHaveBeenCalledWith('Maintenance schedules registered (3)');
+    expect(c.log).toHaveBeenCalledWith('Maintenance schedules registered (5)');
   });
 
   it('is idempotent: registering twice upserts the same scheduler ids', async () => {
@@ -75,7 +88,7 @@ describe('MaintenanceProcessor', () => {
     const ids = c.queue.upsertJobScheduler.mock.calls.map(
       (call) => call[0] as string,
     );
-    expect(new Set(ids).size).toBe(3);
+    expect(new Set(ids).size).toBe(5);
   });
 
   it('onApplicationBootstrap does not block or throw, and catches + logs a registration failure', async () => {

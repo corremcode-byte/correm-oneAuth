@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ErrorCode, hasCode } from '../api/errors';
 import { registerThisDevice } from '../features/auth/deviceRegistration';
+import { useIntegrityStore } from '../stores/integrityStore';
 import { userMessage } from '../features/errors/messages';
 import { unsupportedPushPlatform } from '../push/pushPlatform';
 import { pushTokenForRegistration } from '../push/pushRegistration';
@@ -53,7 +54,13 @@ export default function RegisterDeviceScreen() {
         storage: s.storage,
         ticket: pending,
         push,
+        integrity: s.integrity,
       });
+      // Phase 7: remember the server's integrity verdict for this phone.
+      if (result.attestationStatus) {
+        useIntegrityStore.getState().setDeviceStatus(result.attestationStatus);
+        void s.storage.setIntegrityStatus?.(result.attestationStatus).catch(() => undefined);
+      }
       completeSignIn(result);
       router.replace('/');
     } catch (error) {

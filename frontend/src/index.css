@@ -1,1 +1,132 @@
 @import 'tailwindcss';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import './theme/tokens.css';
+
+/* Dark mode = `.dark` on <html> (theme toggle, persisted per browser). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Tailwind utilities from the design tokens (src/theme/tokens.css).
+ * Typography, radius and motion follow the Stitch design system.
+ */
+@theme inline {
+  --color-primary: var(--oa-primary);
+  --color-on-primary: var(--oa-on-primary);
+  --color-primary-container: var(--oa-primary-container);
+  --color-on-primary-container: var(--oa-on-primary-container);
+  --color-secondary: var(--oa-secondary);
+  --color-on-secondary: var(--oa-on-secondary);
+  --color-secondary-container: var(--oa-secondary-container);
+  --color-on-secondary-container: var(--oa-on-secondary-container);
+  --color-success: var(--oa-success);
+  --color-on-success: var(--oa-on-success);
+  --color-success-container: var(--oa-success-container);
+  --color-on-success-container: var(--oa-on-success-container);
+  --color-warning: var(--oa-warning);
+  --color-on-warning: var(--oa-on-warning);
+  --color-warning-container: var(--oa-warning-container);
+  --color-on-warning-container: var(--oa-on-warning-container);
+  --color-error: var(--oa-error);
+  --color-on-error: var(--oa-on-error);
+  --color-error-container: var(--oa-error-container);
+  --color-on-error-container: var(--oa-on-error-container);
+  --color-background: var(--oa-background);
+  --color-on-background: var(--oa-on-background);
+  --color-surface: var(--oa-surface);
+  --color-surface-dim: var(--oa-surface-dim);
+  --color-surface-bright: var(--oa-surface-bright);
+  --color-surface-lowest: var(--oa-surface-container-lowest);
+  --color-surface-low: var(--oa-surface-container-low);
+  --color-surface-container: var(--oa-surface-container);
+  --color-surface-high: var(--oa-surface-container-high);
+  --color-surface-highest: var(--oa-surface-container-highest);
+  --color-on-surface: var(--oa-on-surface);
+  --color-on-surface-variant: var(--oa-on-surface-variant);
+  --color-outline: var(--oa-outline);
+  --color-outline-variant: var(--oa-outline-variant);
+  --color-inverse-surface: var(--oa-inverse-surface);
+  --color-inverse-on-surface: var(--oa-inverse-on-surface);
+  --color-scrim: var(--oa-scrim);
+  --color-chart-approvals: var(--oa-chart-approvals);
+  --color-chart-denials: var(--oa-chart-denials);
+
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
+
+  --text-display-lg: 48px;
+  --text-display-lg--line-height: 56px;
+  --text-display-lg--letter-spacing: -0.02em;
+  --text-display-lg--font-weight: 700;
+  --text-headline-lg: 28px;
+  --text-headline-lg--line-height: 36px;
+  --text-headline-lg--letter-spacing: -0.015em;
+  --text-headline-lg--font-weight: 600;
+  --text-headline-md: 22px;
+  --text-headline-md--line-height: 28px;
+  --text-headline-md--letter-spacing: -0.01em;
+  --text-headline-md--font-weight: 600;
+  --text-title-lg: 18px;
+  --text-title-lg--line-height: 24px;
+  --text-title-lg--letter-spacing: -0.005em;
+  --text-title-lg--font-weight: 600;
+  --text-title-md: 16px;
+  --text-title-md--line-height: 22px;
+  --text-title-md--font-weight: 600;
+  --text-body-lg: 15px;
+  --text-body-lg--line-height: 22px;
+  --text-body-md: 14px;
+  --text-body-md--line-height: 20px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 18px;
+  --text-label-lg: 14px;
+  --text-label-lg--line-height: 20px;
+  --text-label-lg--font-weight: 500;
+  --text-label-md: 12px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--letter-spacing: 0.01em;
+  --text-label-md--font-weight: 500;
+  --text-label-sm: 11px;
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.03em;
+  --text-label-sm--font-weight: 600;
+  --text-mono-md: 13px;
+  --text-mono-md--line-height: 20px;
+  --text-mono-sm: 12px;
+  --text-mono-sm--line-height: 16px;
+
+  /* Stitch shapes: 4px badge/checkbox, 8px control, 12px card/modal. */
+  --radius-badge: 4px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-sheet: 16px;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@layer base {
+  html {
+    background-color: var(--oa-background);
+    color: var(--oa-on-background);
+  }
+  body {
+    @apply font-sans text-body-md antialiased;
+  }
+  /* Visible keyboard focus everywhere (WCAG 2.4.7). */
+  :focus-visible {
+    outline: 2px solid var(--oa-primary);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

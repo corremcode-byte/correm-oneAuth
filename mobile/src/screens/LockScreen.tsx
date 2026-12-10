@@ -6,6 +6,7 @@ import {
   type LockCapability,
 } from '../security/biometrics';
 import { useLockStore } from '../stores/lockStore';
+import { Fingerprint, Lock } from 'lucide-react-native';
 import { AppText, Button } from '../ui/components';
 import { useTheme } from '../ui/theme';
 
@@ -25,14 +26,14 @@ export function LockScreen() {
   const [state, setState] = useState<State>({ kind: 'checking' });
   const prompted = useRef(false);
 
-  const tryUnlock = useCallback(async () => {
+  const tryUnlock = useCallback(async (preferDeviceCredential = false) => {
     const capability = await getLockCapability().catch(() => 'unsupported' as const);
     if (capability !== 'available') {
       setState({ kind: 'unavailable', capability });
       return;
     }
     setState({ kind: 'prompting' });
-    const result = await authenticate('Unlock OneAuth');
+    const result = await authenticate('Unlock OneAuth', { preferDeviceCredential });
     if (result.ok) {
       unlock();
       return;
@@ -60,25 +61,58 @@ export function LockScreen() {
       accessibilityViewIsModal
       testID="lock-screen"
     >
-      <AppText variant="heading">OneAuth is locked</AppText>
+      <View
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+        style={{
+          width: 96,
+          height: 96,
+          borderRadius: 32,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: t.colors.primaryContainer,
+          borderWidth: 1,
+          borderColor: t.colors.hairline,
+        }}
+      >
+        <Lock size={44} color={t.colors.primary} strokeWidth={1.5} />
+      </View>
+      <AppText variant="heading" style={{ textAlign: 'center' }}>
+        OneAuth is locked
+      </AppText>
+      <AppText variant="muted" style={{ textAlign: 'center', maxWidth: 320 }}>
+        Your codes are encrypted on this phone. Unlock with your fingerprint, face or PIN.
+      </AppText>
       {state.kind === 'failed' ? (
-        <AppText testID="lock-message" accessibilityLiveRegion="polite">
+        <AppText testID="lock-message" accessibilityLiveRegion="polite" style={{ textAlign: 'center', color: t.colors.danger }}>
           {state.message}
         </AppText>
       ) : null}
       {state.kind === 'unavailable' ? (
-        <AppText testID="lock-unavailable">
+        <AppText testID="lock-unavailable" style={{ textAlign: 'center' }}>
           {state.capability === 'not_enrolled'
             ? 'Set up a screen lock (PIN, fingerprint or face) in your phone settings to use OneAuth.'
             : 'This phone does not support a secure screen lock.'}
         </AppText>
       ) : null}
-      <Button
-        label="Unlock"
-        onPress={tryUnlock}
-        loading={state.kind === 'prompting' || state.kind === 'checking'}
-        testID="lock-unlock"
-      />
+      <View style={{ alignSelf: 'stretch', maxWidth: 400, width: '100%' }}>
+        <Button
+          label="Unlock"
+          onPress={() => tryUnlock()}
+          loading={state.kind === 'prompting' || state.kind === 'checking'}
+          testID="lock-unlock"
+          icon={<Fingerprint size={20} color={t.colors.onPrimary} strokeWidth={1.75} />}
+        />
+        {state.kind === 'failed' ? (
+          <Button
+            label="Use PIN"
+            variant="link"
+            accessibilityHint="Unlock with your phone PIN, pattern or password"
+            onPress={() => tryUnlock(true)}
+            testID="lock-use-pin"
+          />
+        ) : null}
+      </View>
     </View>
   );
 }

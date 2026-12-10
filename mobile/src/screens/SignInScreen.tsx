@@ -8,13 +8,17 @@ import {
 } from '../features/forms/validation';
 import { services } from '../services/app';
 import { useAuthStore } from '../stores/authStore';
-import { AppText, Button, ErrorBanner, Screen, TextField } from '../ui/components';
+import { LogIn } from 'lucide-react-native';
+import { Button, ErrorBanner, Screen, TextField } from '../ui/components';
+import { ScreenHeader } from '../ui/kit';
+import { useTheme } from '../ui/theme';
 
 /** Seconds before "Resend code" is offered (server enforces its own cooldown). */
 export const RESEND_COOLDOWN_SECONDS = 30;
 
 export default function SignInScreen() {
   const router = useRouter();
+  const t = useTheme();
   const startOtp = useAuthStore((s) => s.startOtp);
   const startApproval = useAuthStore((s) => s.startApproval);
   const [email, setEmail] = useState('');
@@ -70,10 +74,15 @@ export default function SignInScreen() {
 
   return (
     <Screen testID="sign-in-screen">
-      <AppText variant="heading">Sign in</AppText>
+      <ScreenHeader
+        icon={<LogIn size={28} color={t.colors.primary} strokeWidth={1.75} />}
+        title="Sign in"
+        subtitle="Sync encrypted backups and approve sign-ins from your devices."
+      />
       <ErrorBanner message={banner} />
       <TextField
         label="Email"
+        placeholder="you@domain.com"
         value={email}
         onChangeText={setEmail}
         keyboardType="email-address"

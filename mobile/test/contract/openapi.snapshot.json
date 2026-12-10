@@ -70,11 +70,40 @@
       "post": {},
       "get": {}
     },
+    "/devices/{id}": {
+      "patch": {},
+      "delete": {}
+    },
     "/devices/me/push-token": {
       "patch": {}
     },
-    "/devices/{id}": {
-      "delete": {}
+    "/auth/recovery/request": {
+      "post": {}
+    },
+    "/auth/recovery/cancel": {
+      "get": {},
+      "post": {}
+    },
+    "/auth/recovery/cancel.js": {
+      "get": {}
+    },
+    "/me/recovery-codes/status": {
+      "get": {}
+    },
+    "/me/recovery-requests": {
+      "get": {}
+    },
+    "/me/recovery-requests/{id}/cancel": {
+      "post": {}
+    },
+    "/admin/recovery-requests": {
+      "get": {}
+    },
+    "/admin/recovery-requests/{id}/approve": {
+      "post": {}
+    },
+    "/admin/recovery-requests/{id}/reject": {
+      "post": {}
     },
     "/admin/users/invite": {
       "post": {}
@@ -82,10 +111,92 @@
     "/admin/users": {
       "get": {}
     },
+    "/admin/users/{id}": {
+      "get": {}
+    },
     "/admin/users/{id}/status": {
       "patch": {}
     },
+    "/admin/users/{id}/force-signout": {
+      "post": {}
+    },
+    "/admin/devices": {
+      "get": {}
+    },
     "/admin/audit": {
+      "get": {}
+    },
+    "/admin/audit/event-types": {
+      "get": {}
+    },
+    "/admin/audit/export.csv": {
+      "get": {}
+    },
+    "/admin/stats": {
+      "get": {}
+    },
+    "/admin/policies": {
+      "get": {},
+      "put": {}
+    },
+    "/admin/sessions": {
+      "get": {}
+    },
+    "/admin/sessions/{id}/revoke": {
+      "post": {}
+    },
+    "/admin/users/{id}/devices": {
+      "get": {}
+    },
+    "/admin/devices/{id}/revoke": {
+      "post": {}
+    },
+    "/admin/auth/login": {
+      "post": {}
+    },
+    "/admin/auth/challenge-status/{id}": {
+      "get": {},
+      "delete": {}
+    },
+    "/admin/auth/challenge-status/{id}/fallback": {
+      "post": {}
+    },
+    "/admin/auth/challenge-status/{id}/fallback/verify": {
+      "post": {}
+    },
+    "/admin/me": {
+      "get": {}
+    },
+    "/admin/auth/session": {
+      "get": {}
+    },
+    "/admin/auth/keepalive": {
+      "post": {}
+    },
+    "/admin/auth/logout": {
+      "post": {}
+    },
+    "/admin/auth/reauth": {
+      "post": {}
+    },
+    "/admin/auth/reauth/{id}": {
+      "get": {}
+    },
+    "/backups": {
+      "put": {},
+      "get": {},
+      "delete": {}
+    },
+    "/backups/latest": {
+      "get": {}
+    },
+    "/backups/{version}": {
+      "get": {}
+    },
+    "/backups/{version}/restored": {
+      "post": {}
+    },
+    "/app/config": {
       "get": {}
     }
   }

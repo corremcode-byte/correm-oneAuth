@@ -26,12 +26,14 @@ export function applicationLabel(id: string): string {
 }
 
 export function requestTitle(item: Pick<PendingRequest, 'type'>): string {
-  return item.type === 'device_registration'
-    ? 'Add a new phone to your account?'
-    : 'Are you trying to sign in?';
+  if (item.type === 'device_registration')
+    return 'Add a new phone to your account?';
+  // Phase 6: the web admin asks for a fresh approval before a sensitive action.
+  if (item.type === 'generic') return 'Confirm an admin action?';
+  return 'Are you trying to sign in?';
 }
 
-/** Loads the list into the store (one device-signed GET). Never throws. */
+/** Loads the list into the store (one bearer GET, no prompt). Never throws. */
 export async function loadPendingApprovals(
   api: Pick<AuthApi, 'pendingChallenges'>,
   now: () => number = Date.now,

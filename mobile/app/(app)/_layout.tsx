@@ -1,5 +1,6 @@
 import { Stack, useRouter } from 'expo-router';
 import { useEffect } from 'react';
+import { useBackupLifecycle } from '../../src/backup/useBackupLifecycle';
 import { useApprovalsStore } from '../../src/stores/approvalsStore';
 import { useAuthStore } from '../../src/stores/authStore';
 import { useTheme } from '../../src/ui/theme';
@@ -11,6 +12,8 @@ export default function AppLayout() {
   const signedIn = useAuthStore((s) => s.status === 'signedIn');
   const router = useRouter();
   const openRequestId = useApprovalsStore((s) => s.openRequestId);
+  // Phase 5: auto-backup while signed in.
+  useBackupLifecycle(signedIn);
 
   // Phase 4: a tapped approval push opens its request (after the app lock).
   useEffect(() => {
@@ -26,6 +29,8 @@ export default function AppLayout() {
         headerBackButtonDisplayMode: 'minimal',
         headerStyle: { backgroundColor: t.colors.background },
         headerTintColor: t.colors.primary,
+        headerShadowVisible: false,
+        headerTitleStyle: { fontFamily: t.family.semibold, color: t.colors.text },
         contentStyle: { backgroundColor: t.colors.background },
       }}
     >
@@ -46,6 +51,13 @@ export default function AppLayout() {
         <Stack.Protected guard={signedIn}>
           <Stack.Screen name="devices" />
           <Stack.Screen name="change-password" />
+          {/* Phase 5: backup, recovery, device management. */}
+          <Stack.Screen name="backup/index" options={{ title: 'Backup' }} />
+          <Stack.Screen name="backup/enable" options={{ title: 'Turn on backup' }} />
+          <Stack.Screen name="backup/change-passphrase" options={{ title: 'Backup passphrase' }} />
+          <Stack.Screen name="backup/restore" options={{ title: 'Restore' }} />
+          <Stack.Screen name="recovery-codes-status" options={{ title: 'Recovery codes' }} />
+          <Stack.Screen name="recovery-requests" options={{ title: 'Recovery requests' }} />
         </Stack.Protected>
       </Stack.Protected>
     </Stack>

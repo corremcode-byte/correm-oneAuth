@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   EnvValidationError,
+  isSpkiPin,
   isTestDatabase,
   validateEnv,
 } from './env.schema.js';
@@ -117,6 +118,7 @@ describe('validateEnv', () => {
         ...validRaw(),
         KEK: badKek,
         COOKIE_SECRETS: shortCookie,
+        // secret-scan:allow (made-up URL: tests the postgres-only rule)
         DATABASE_URL: 'mysql://user:topsecretpw@db/x',
       });
       throw new Error('expected failure');
@@ -246,5 +248,43 @@ describe('isTestDatabase', () => {
     ['not a url', false],
   ])('%s -> %s', (url, expected) => {
     expect(isTestDatabase(url)).toBe(expected);
+  });
+});
+
+describe('Phase 7: certificate pinning variables', () => {
+  const pin = (byte: number) => Buffer.alloc(32, byte).toString('base64');
+
+  it('defaults to pinning off with no pins', () => {
+    const env = validateEnv(validRaw());
+    expect(env.CERT_PINNING_ENFORCE).toBe(false);
+    expect(env.CERT_PINNING_SPKI_SHA256).toEqual([]);
+  });
+
+  it('accepts two pins with enforcement on', () => {
+    const env = validateEnv({
+      ...validRaw(),
+      CERT_PINNING_ENFORCE: 'true',
+      CERT_PINNING_SPKI_SHA256: `${pin(1)}, ${pin(2)}`,
+    });
+    expect(env.CERT_PINNING_SPKI_SHA256).toEqual([pin(1), pin(2)]);
+  });
+
+  it('requires a backup pin when enforcing', () => {
+    const problems = problemsOf({
+      ...validRaw(),
+      CERT_PINNING_ENFORCE: 'true',
+      CERT_PINNING_SPKI_SHA256: `${pin(1)},${pin(1)}`,
+    });
+    expect(problems.join('\n')).toMatch(/CERT_PINNING_SPKI_SHA256.*at least 2/);
+  });
+
+  it('refuses a pin that is not a base64 SHA-256 digest', () => {
+    const problems = problemsOf({
+      ...validRaw(),
+      CERT_PINNING_SPKI_SHA256: 'abc',
+    });
+    expect(problems.join('\n')).toMatch(/not a base64 SHA-256 digest/);
+    expect(isSpkiPin(pin(3))).toBe(true);
+    expect(isSpkiPin(Buffer.alloc(31).toString('base64'))).toBe(false);
   });
 });

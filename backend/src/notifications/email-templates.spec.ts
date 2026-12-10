@@ -32,6 +32,38 @@ const SAMPLE: { [K in EmailTemplate]: EmailTemplateData[K] } = {
     location: 'Unknown location',
   },
   approval_lock: { until: '2026-12-08 10:30', reason: 'not_me' },
+  backups_deleted: { at: '2026-12-09 10:00', deviceName: 'Pixel 9', count: 3 },
+  recovery_completed: {
+    at: '2026-12-09 10:00',
+    deviceName: 'iPhone 17',
+    revokedDevices: 2,
+    method: 'recovery_code',
+  },
+  assisted_recovery_requested: {
+    at: '2026-12-09 10:00',
+    ip: '203.0.113.9',
+    approvableAfter: '2026-12-10 10:00',
+    cancelUrl: 'https://api.example.com/auth/recovery/cancel#token=c1',
+  },
+  assisted_recovery_admin: {
+    userEmail: 'ana@example.com',
+    at: '2026-12-09 10:00',
+    ip: '203.0.113.9',
+    approvableAfter: '2026-12-10 10:00',
+  },
+  assisted_recovery_approved: {
+    ticket: 'ABCD-EFGH-JKLM-NPQR',
+    expiresAt: '2026-12-12 10:00',
+  },
+  assisted_recovery_rejected: { at: '2026-12-10 11:00' },
+  assisted_recovery_cancelled: { at: '2026-12-09 11:00', by: 'user' },
+  device_revoked_admin: { deviceName: 'Pixel 9', at: '2026-12-09 12:00' },
+  risk_alert_admin: {
+    rule: 'credential_stuffing',
+    summary: 'Failed sign-ins for 12 accounts from one IP',
+    at: '2026-12-09 12:00',
+    ip: '203.0.113.9',
+  },
 };
 
 const FOOTER = 'Never share codes or links from OneAuth emails with anyone.';
@@ -185,5 +217,91 @@ describe('approval templates (Phase 4)', () => {
     expect(
       renderEmail('approval_lock', { until: 'T', reason: 'denials' }).text,
     ).toContain('were denied');
+  });
+
+  describe('Phase 5 templates', () => {
+    it('assisted_recovery_approved: the ticket is in the body, never in the subject or a link', () => {
+      const email = renderEmail(
+        'assisted_recovery_approved',
+        SAMPLE.assisted_recovery_approved,
+      );
+      expect(email.subject).not.toContain('ABCD');
+      expect(email.text).toContain('ABCD-EFGH-JKLM-NPQR');
+      expect(email.html).toContain('<p>ABCD-EFGH-JKLM-NPQR</p>');
+      expect(email.html).not.toContain('<a ');
+      expect(email.text).toContain('2026-12-12 10:00 (UTC)');
+    });
+
+    it('assisted_recovery_requested: delay + cancel link (fragment token) for the user', () => {
+      const email = renderEmail(
+        'assisted_recovery_requested',
+        SAMPLE.assisted_recovery_requested,
+      );
+      expect(email.text).toContain('before 2026-12-10 10:00 (UTC)');
+      expect(email.text).toContain('203.0.113.9');
+      expect(email.html).toContain(
+        'href="https://api.example.com/auth/recovery/cancel#token=c1"',
+      );
+      expect(email.subject).not.toContain('token');
+    });
+
+    it('assisted_recovery_admin has no link and names the user', () => {
+      const email = renderEmail(
+        'assisted_recovery_admin',
+        SAMPLE.assisted_recovery_admin,
+      );
+      expect(email.text).toContain('ana@example.com');
+      expect(email.html).not.toContain('<a ');
+    });
+
+    it.each([
+      ['recovery_code', 'a recovery code'],
+      ['assisted', 'an administrator-approved recovery ticket'],
+    ] as const)('recovery_completed explains the method %s', (method, text) => {
+      const email = renderEmail('recovery_completed', {
+        ...SAMPLE.recovery_completed,
+        method,
+      });
+      expect(email.text).toContain(text);
+      expect(email.text).toContain('2 older device(s) were signed out');
+    });
+
+    it.each([
+      ['user', 'with the link in our email'],
+      ['device', 'from one of your phones'],
+    ] as const)('assisted_recovery_cancelled by %s', (by, text) => {
+      expect(
+        renderEmail('assisted_recovery_cancelled', { at: 'x', by }).text,
+      ).toContain(text);
+    });
+
+    it('risk_alert_admin: escaped rule + summary, no link', () => {
+      const mail = renderEmail('risk_alert_admin', {
+        ...SAMPLE.risk_alert_admin,
+        summary: '<script>x</script>',
+      });
+      expect(mail.subject).toBe('Security alert: credential_stuffing');
+      expect(mail.html).toContain('&lt;script&gt;x&lt;/script&gt;');
+      expect(mail.html).not.toContain('<a ');
+      expect(mail.text).toContain('203.0.113.9');
+    });
+
+    it('backups_deleted / device_revoked_admin / rejected: escaped, no link', () => {
+      const deleted = renderEmail('backups_deleted', {
+        ...SAMPLE.backups_deleted,
+        deviceName: '<b>x</b>',
+      });
+      expect(deleted.html).toContain('&lt;b&gt;x&lt;/b&gt;');
+      expect(deleted.text).toContain('all 3 encrypted backup(s)');
+      for (const template of [
+        'backups_deleted',
+        'device_revoked_admin',
+        'assisted_recovery_rejected',
+      ] as const) {
+        expect(
+          renderEmail(template, SAMPLE[template] as never).html,
+        ).not.toContain('<a ');
+      }
+    });
   });
 });

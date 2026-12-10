@@ -35,6 +35,23 @@ jest.mock('expo-local-authentication', () => ({
 
 jest.mock('expo-screen-capture', () => ({
   usePreventScreenCapture: jest.fn(),
+  enableAppSwitcherProtectionAsync: jest.fn(async () => undefined),
+}));
+
+// Phase 7 native modules (no device in tests).
+jest.mock('@expo/app-integrity', () => ({
+  isSupported: false,
+  generateKeyAsync: jest.fn(async () => 'key-id'),
+  attestKeyAsync: jest.fn(async () => 'attestation'),
+  generateAssertionAsync: jest.fn(async () => 'assertion'),
+  prepareIntegrityTokenProviderAsync: jest.fn(async () => undefined),
+  requestIntegrityCheckAsync: jest.fn(async () => 'token'),
+}));
+jest.mock('react-native-ssl-public-key-pinning', () => ({
+  isSslPinningAvailable: jest.fn(() => false),
+  initializeSslPinning: jest.fn(async () => undefined),
+  disableSslPinning: jest.fn(async () => undefined),
+  addSslPinningErrorListener: jest.fn(() => ({ remove: jest.fn() })),
 }));
 
 jest.mock('expo-clipboard', () => {
@@ -220,6 +237,39 @@ jest.mock('react-native-svg', () => {
     };
   return { __esModule: true, default: make('svg'), Svg: make('svg'), Circle: make('circle') };
 });
+
+// lucide-react-native (Stitch icons) draws with react-native-svg paths; in
+// tests every icon is a plain decorative View.
+jest.mock('lucide-react-native', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const cache = new Map<string, unknown>();
+  const icon = (name: string) => {
+    if (!cache.has(name)) {
+      const Icon = (props: { testID?: string }) =>
+        React.createElement(View, { testID: props.testID, accessibilityElementsHidden: true });
+      Icon.displayName = `Lucide${name}`;
+      cache.set(name, Icon);
+    }
+    return cache.get(name);
+  };
+  return new Proxy(
+    { __esModule: true },
+    { get: (target: Record<string, unknown>, name) => (typeof name === 'string' && !(name in target) ? icon(name) : target[name as string]) },
+  );
+});
+
+// Stitch fonts: loaded immediately in tests.
+jest.mock('expo-font', () => ({
+  useFonts: jest.fn(() => [true, null]),
+  loadAsync: jest.fn(async () => undefined),
+  isLoaded: jest.fn(() => true),
+}));
+jest.mock('@expo-google-fonts/inter/400Regular', () => ({ Inter_400Regular: 1 }));
+jest.mock('@expo-google-fonts/inter/500Medium', () => ({ Inter_500Medium: 2 }));
+jest.mock('@expo-google-fonts/inter/600SemiBold', () => ({ Inter_600SemiBold: 3 }));
+jest.mock('@expo-google-fonts/inter/700Bold', () => ({ Inter_700Bold: 4 }));
+jest.mock('@expo-google-fonts/source-code-pro/600SemiBold', () => ({ SourceCodePro_600SemiBold: 5 }));
 
 jest.mock('expo-device', () => ({
   modelName: 'Test Phone',

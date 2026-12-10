@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { AuditEvent } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -8,6 +8,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { PoliciesService } from '../policies/policies.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
+import { RiskService } from '../risk/risk.service.js';
 import type { Challenge } from './challenge.types.js';
 
 /**
@@ -24,6 +25,8 @@ export class ApprovalFatigueService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    /** Phase 7: risk alert on many denials (optional for unit tests). */
+    @Optional() private readonly risk?: RiskService,
   ) {}
 
   private denialKey(userId: string): string {
@@ -36,6 +39,7 @@ export class ApprovalFatigueService {
     ctx: RequestContext,
   ): Promise<{ locked: boolean; denials: number }> {
     const { lockoutPolicy: policy } = await this.policies.get();
+    await this.risk?.recordApprovalDenial(userId, ctx);
     const key = this.denialKey(userId);
     let denials: number;
     try {

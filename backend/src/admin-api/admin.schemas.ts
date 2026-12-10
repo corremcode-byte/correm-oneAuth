@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { emailField } from '../common/email.js';
 
@@ -45,6 +46,15 @@ export const auditQuerySchema = z
     actorId: z.uuid().optional(),
     targetId: z.uuid().optional(),
     result: z.enum(['success', 'failure', 'denied']).optional(),
+    /** Phase 6: actor OR target. */
+    userId: z.uuid().optional(),
+    deviceId: z.uuid().optional(),
+    ip: z
+      .string()
+      .trim()
+      .max(45)
+      .refine((value) => isIP(value) !== 0, 'must be an IPv4 or IPv6 address')
+      .optional(),
     from: z.iso.datetime({ offset: true }).optional(),
     to: z.iso.datetime({ offset: true }).optional(),
     cursor: z.string().min(10).max(200).optional(),
@@ -52,3 +62,39 @@ export const auditQuerySchema = z
   })
   .strict();
 export type AuditQueryInput = z.output<typeof auditQuerySchema>;
+
+// ------------------------------------------------------------- Phase 6 ----
+
+/** Audit CSV export: the same filters as the list, no cursor / limit. */
+export const auditExportQuerySchema = auditQuerySchema
+  .omit({ cursor: true, limit: true })
+  .strict();
+export type AuditExportQuery = z.output<typeof auditExportQuerySchema>;
+
+export const forceSignoutSchema = z
+  .object({ reason: z.string().trim().min(1).max(200).optional() })
+  .strict();
+
+export const adminDevicesQuerySchema = z
+  .object({
+    status: z.enum(['active', 'revoked']).optional(),
+    platform: z.enum(['android', 'ios']).optional(),
+    /** Case-insensitive substring of the owner's email or the device name / model. */
+    q: z.string().trim().min(1).max(254).optional(),
+    cursor: z.uuid().optional(),
+    limit,
+  })
+  .strict();
+export type AdminDevicesQuery = z.output<typeof adminDevicesQuerySchema>;
+
+export const adminSessionsQuerySchema = z
+  .object({
+    userId: z.uuid().optional(),
+    includeEnded: z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
+      .optional(),
+  })
+  .strict();
+
+export const sessionIdParamSchema = z.object({ id: z.uuid() }).strict();

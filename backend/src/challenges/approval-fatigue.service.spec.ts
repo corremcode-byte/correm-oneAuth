@@ -36,14 +36,16 @@ function setup(lockedUntil: Date | null = null) {
   const notifications = {
     sendEmailBestEffort: vi.fn().mockResolvedValue(undefined),
   };
+  const risk = { recordApprovalDenial: vi.fn().mockResolvedValue(undefined) };
   const service = new ApprovalFatigueService(
     prisma as never,
     policies as never,
     audit as never,
     notifications as never,
     redis as never,
+    risk as never,
   );
-  return { service, redis, prisma, audit, notifications };
+  return { service, redis, prisma, audit, notifications, risk };
 }
 
 const challenge = {
@@ -73,6 +75,9 @@ describe('ApprovalFatigueService.recordDenial', () => {
     });
     expect(s.redis.expire).toHaveBeenCalledTimes(1);
     expect(s.prisma.user.update).not.toHaveBeenCalled();
+    // Phase 7: every denial also feeds the risk rule (alert threshold).
+    expect(s.risk.recordApprovalDenial).toHaveBeenCalledTimes(2);
+    expect(s.risk.recordApprovalDenial).toHaveBeenCalledWith(USER, ctx);
   });
 
   it('3rd denial (policy default) locks the account for approvalLockSeconds, audits, emails the user', async () => {

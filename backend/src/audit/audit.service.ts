@@ -27,6 +27,12 @@ export interface AuditQuery {
   actorId?: string;
   targetId?: string;
   result?: AuditResult;
+  /** Phase 6: events where the user is the actor OR the target. */
+  userId?: string;
+  /** Phase 6: events of one device. */
+  deviceId?: string;
+  /** Phase 6: events from one client IP. */
+  ip?: string;
   from?: Date;
   to?: Date;
   cursor?: string;
@@ -105,6 +111,11 @@ export class AuditService {
       ...(query.actorId ? { actorId: query.actorId } : {}),
       ...(query.targetId ? { targetId: query.targetId } : {}),
       ...(query.result ? { result: query.result } : {}),
+      ...(query.userId
+        ? { OR: [{ actorId: query.userId }, { targetId: query.userId }] }
+        : {}),
+      ...(query.deviceId ? { deviceId: query.deviceId } : {}),
+      ...(query.ip ? { ip: query.ip } : {}),
       ...(query.from || query.to
         ? {
             occurredAt: {

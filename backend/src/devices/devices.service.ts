@@ -1,4 +1,4 @@
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { AuditEvent } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
 import { ApiError, ErrorCode } from '../common/errors.js';
@@ -9,6 +9,7 @@ import { PoliciesService } from '../policies/policies.service.js';
 import { compareVersions } from '../policies/policy.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RecoveryCodesService } from '../recovery/recovery-codes.service.js';
+import { RiskService } from '../risk/risk.service.js';
 import { AccessTokenService } from '../tokens/access-token.service.js';
 import {
   APP_SCOPE,
@@ -18,6 +19,7 @@ import {
 import {
   ATTESTATION_VERIFIER,
   type AttestationOutcome,
+  type AttestationReport,
   type AttestationVerifier,
 } from './attestation.js';
 import type {
@@ -44,6 +46,10 @@ export interface DeviceView {
   lastSeenAt: string | null;
   createdAt: string;
   revokedAt: string | null;
+  /** Phase 5: true for the device that made the request. */
+  isCurrent: boolean;
+  /** Phase 5: why a revoked device was revoked (removed_by_user, admin_revoked ...). */
+  revokeReason: string | null;
 }
 
 export interface RegisterDeviceResult {
@@ -53,7 +59,10 @@ export interface RegisterDeviceResult {
   recoveryCodes?: string[];
 }
 
-export function toDeviceView(device: Device): DeviceView {
+export function toDeviceView(
+  device: Device,
+  currentDeviceId?: string,
+): DeviceView {
   return {
     id: device.id,
     platform: device.platform,
@@ -67,6 +76,8 @@ export function toDeviceView(device: Device): DeviceView {
     lastSeenAt: device.lastSeenAt?.toISOString() ?? null,
     createdAt: device.createdAt.toISOString(),
     revokedAt: device.revokedAt?.toISOString() ?? null,
+    isCurrent: device.id === currentDeviceId,
+    revokeReason: device.revokeReason,
   };
 }
 
@@ -84,6 +95,8 @@ export class DevicesService {
     private readonly notifications: NotificationsService,
     @Inject(ATTESTATION_VERIFIER)
     private readonly attestation: AttestationVerifier,
+    /** Phase 7: device-burst rule (optional for unit tests). */
+    @Optional() private readonly risk?: RiskService,
   ) {}
 
   async register(
@@ -163,12 +176,44 @@ export class DevicesService {
       );
     }
 
-    let attestationStatus: AttestationOutcome = await this.attestation.verify({
+    const attestationInput = {
       platform: input.platform,
       attestation: input.attestation,
       nonce: ticket.nonce,
       mode: policy.attestationMode,
-    });
+      // Phase 7: extra evidence for the real verifiers.
+      ...(input.keyAttestationChain
+        ? { keyAttestationChain: input.keyAttestationChain }
+        : {}),
+      ...(input.appAttestKeyId ? { appAttestKeyId: input.appAttestKeyId } : {}),
+      keyHardwareLevel: input.keyHardwareLevel,
+      publicKeySpki: key.spki,
+    };
+    const report: AttestationReport = this.attestation.verifyDetailed
+      ? await this.attestation.verifyDetailed(attestationInput)
+      : {
+          outcome: await this.attestation.verify(attestationInput),
+          reasons: [],
+          checks: {},
+        };
+    let attestationStatus: AttestationOutcome = report.outcome;
+    if (policy.attestationMode !== 'off') {
+      // Monitor + enforce: every verdict is audited (monitor never blocks).
+      await this.audit.record({
+        eventType: AuditEvent.DEVICE_ATTESTATION_CHECKED,
+        result: report.outcome === 'passed' ? 'success' : 'failure',
+        actorType: 'user',
+        actorId: ticket.userId,
+        ctx,
+        metadata: {
+          mode: policy.attestationMode,
+          platform: input.platform,
+          outcome: report.outcome,
+          reasons: report.reasons,
+          checks: report.checks,
+        },
+      });
+    }
     if (
       policy.attestationMode === 'enforce' &&
       (attestationStatus !== 'passed' || input.keyHardwareLevel === 'software')
@@ -261,6 +306,10 @@ export class DevicesService {
           pushToken: input.pushToken ?? null,
           attestationStatus,
           attestedAt: attestationStatus === 'passed' ? new Date() : null,
+          // Phase 7 (iOS): keep the attested App Attest key for assertions.
+          ...(attestationStatus === 'passed' && report.appAttestPublicKey
+            ? { appAttestPublicKey: report.appAttestPublicKey, appAttestCounter: 0 }
+            : {}),
           lastSeenAt: new Date(),
         },
       });
@@ -343,6 +392,11 @@ export class DevicesService {
         recoveryCodesIssued: outcome.codes !== undefined,
       },
     });
+    await this.risk?.recordDeviceRegistered(
+      ticket.userId,
+      outcome.device.id,
+      ctx,
+    );
     if (outcome.codes) {
       await this.audit.record({
         eventType: AuditEvent.RECOVERY_CODES_GENERATED,
@@ -362,9 +416,22 @@ export class DevicesService {
       platform: outcome.device.platform,
       at: outcome.device.createdAt.toISOString(),
     });
+    if (ticket.purpose === 'recovery') {
+      // Phase 5 (doc 4.8): lost-phone recovery is a security event of its own.
+      await this.notifications.sendEmailBestEffort(
+        outcome.email,
+        'recovery_completed',
+        {
+          at: outcome.device.createdAt.toISOString(),
+          deviceName: outcome.device.displayName ?? 'Unnamed device',
+          revokedDevices: outcome.revokedOthers,
+          method: ticket.recoveryMethod ?? 'recovery_code',
+        },
+      );
+    }
 
     return {
-      device: toDeviceView(outcome.device),
+      device: toDeviceView(outcome.device, outcome.device.id),
       tokens: {
         tokenType: 'Bearer',
         accessToken: access.token,
@@ -376,12 +443,105 @@ export class DevicesService {
     };
   }
 
-  async list(userId: string): Promise<DeviceView[]> {
+  async list(userId: string, currentDeviceId?: string): Promise<DeviceView[]> {
     const devices = await this.prisma.device.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
     });
-    return devices.map(toDeviceView);
+    return devices.map((device) => toDeviceView(device, currentDeviceId));
+  }
+
+  /** PATCH /devices/:id - rename one of my active devices (device-signed). */
+  async rename(
+    userId: string,
+    deviceId: string,
+    displayName: string,
+    actorDeviceId: string,
+    ctx: RequestContext,
+  ): Promise<DeviceView> {
+    const updated = await this.prisma.device.updateManyAndReturn({
+      where: { id: deviceId, userId, status: 'active' },
+      data: { displayName },
+    });
+    const device = updated[0];
+    if (!device) throw ApiError.notFound('Device not found.');
+    await this.audit.record({
+      eventType: AuditEvent.DEVICE_RENAMED,
+      result: 'success',
+      actorType: 'user',
+      actorId: userId,
+      targetType: 'device',
+      targetId: deviceId,
+      deviceId: actorDeviceId,
+      ctx,
+      metadata: { self: deviceId === actorDeviceId },
+    });
+    return toDeviceView(device, actorDeviceId);
+  }
+
+  /** Superadmin: devices of any user (doc 4.11 "Devices: view per user"). */
+  async listForAdmin(userId: string): Promise<DeviceView[]> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!user) throw ApiError.notFound('User not found.');
+    return this.list(userId);
+  }
+
+  /**
+   * Superadmin remote revoke (doc 4.9 / 4.11): device + refresh tokens off,
+   * audited, the user is emailed. The phone wipes itself when it next calls
+   * the API (401 DEVICE_REVOKED).
+   */
+  async adminRevoke(
+    adminUserId: string,
+    deviceId: string,
+    reason: string | undefined,
+    ctx: RequestContext,
+  ): Promise<DeviceView> {
+    const device = await this.prisma.device.findUnique({
+      where: { id: deviceId },
+      include: { user: { select: { email: true } } },
+    });
+    if (!device) throw ApiError.notFound('Device not found.');
+    if (device.status === 'revoked') return toDeviceView(device); // idempotent
+    const revoked = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.device.update({
+        where: { id: deviceId },
+        data: {
+          status: 'revoked',
+          revokedAt: new Date(),
+          revokeReason: 'admin_revoked',
+          pushToken: null,
+          pushProvider: null,
+        },
+      });
+      await this.refreshTokens.revokeForDevice(deviceId, 'device_revoked', tx);
+      return row;
+    });
+    await this.audit.record({
+      eventType: AuditEvent.ADMIN_DEVICE_REVOKED,
+      result: 'success',
+      actorType: 'admin',
+      actorId: adminUserId,
+      targetType: 'device',
+      targetId: deviceId,
+      ctx,
+      metadata: {
+        userId: device.userId,
+        reasonGiven: reason !== undefined,
+      },
+    });
+    await this.notifications.sendEmailBestEffort(
+      device.user.email,
+      'device_revoked_admin',
+      {
+        deviceName: device.displayName ?? device.model ?? 'A device',
+        at: (revoked.revokedAt ?? new Date()).toISOString(),
+      },
+    );
+    return toDeviceView(revoked);
   }
 
   /** Revokes a device and all its refresh tokens (sign-out / remote removal). */

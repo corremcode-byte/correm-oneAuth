@@ -12,6 +12,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { EnvValidationError, validateEnv } from '../src/config/env.schema.js';
 import { loadEnvFile } from '../src/config/load-env.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
+import { PG_SESSION_OPTIONS } from '../src/prisma/prisma.service.js';
 import { runSeed } from '../src/seed/run-seed.js';
 
 async function main(): Promise<void> {
@@ -19,7 +20,10 @@ async function main(): Promise<void> {
   const env = validateEnv(process.env);
 
   const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: env.DATABASE_URL }),
+    adapter: new PrismaPg({
+      connectionString: env.DATABASE_URL,
+      options: PG_SESSION_OPTIONS,
+    }),
   });
   try {
     await runSeed(prisma, env, (line) => console.log(line));

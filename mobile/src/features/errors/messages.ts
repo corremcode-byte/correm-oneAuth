@@ -1,4 +1,5 @@
 import { ErrorCode, isApiError } from '../../api/errors';
+import { isBackupError } from '../../backup/format';
 import { isDeviceKeyError } from '../../security/deviceKeyErrors';
 
 /** "1 minute", "45 seconds", "3 minutes". */
@@ -15,6 +16,7 @@ export function formatWait(seconds: number): string {
  */
 export function userMessage(error: unknown): string {
   if (isDeviceKeyError(error)) return error.message;
+  if (isBackupError(error)) return error.message;
   if (!isApiError(error)) return 'Something went wrong. Try again.';
 
   switch (error.kind) {
@@ -27,6 +29,10 @@ export function userMessage(error: unknown): string {
       break;
   }
 
+  if (error.code === ErrorCode.ATTESTATION_FAILED) {
+    // Phase 7 enforce mode: the platform integrity check did not pass.
+    return 'This phone did not pass the security check (the app may be modified, or the phone rooted or jailbroken). Install OneAuth from the official store on an unmodified phone, or contact your administrator.';
+  }
   if (error.status === 429) {
     const wait = error.retryAfterSeconds;
     const base =

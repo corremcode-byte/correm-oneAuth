@@ -4,6 +4,8 @@ import { defineConfig, devices } from '@playwright/test';
 // so these run without Docker. One-time browser download: npm run test:e2e:install
 export default defineConfig({
   testDir: './e2e',
+  // Real-backend admin tests have their own config (playwright.admin.config.ts).
+  testIgnore: ['admin/**'],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

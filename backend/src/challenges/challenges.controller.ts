@@ -22,11 +22,11 @@ import { AccessTokenGuard } from '../common/auth/access-token.guard.js';
 import { Ctx, type RequestContext } from '../common/request-context.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
-  DeviceSignatureGuard,
   SIGNATURE_HEADERS,
   type SignedRequest,
 } from '../devices/device-signature.guard.js';
 import { AuthRateLimit } from '../rate-limit/auth-rate-limit.interceptor.js';
+import { AttestationGateGuard } from '../devices/attestation-gate.guard.js';
 import { ChallengeResponseSignatureGuard } from './challenge-response.guard.js';
 import type { ChallengeStatus, ChallengeView } from './challenge.types.js';
 import {
@@ -43,8 +43,10 @@ import {
 } from './challenges.service.js';
 
 /**
- * Approving phone (B4): every route needs the access token AND a
- * device-signed request (hardware key, single-use nonce).
+ * Approving phone (B4). Reading requests (list / one request) needs only the
+ * access token: it reveals no number and changes nothing, so the phone can
+ * load it without a biometric prompt. Answering a request needs the access
+ * token AND a device-signed body (hardware key + biometrics, single-use nonce).
  */
 @ApiTags('challenges')
 @Controller('challenges')
@@ -53,7 +55,7 @@ export class ChallengesController {
   constructor(private readonly challenges: ChallengesService) {}
 
   @Get('pending')
-  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @UseGuards(AccessTokenGuard)
   @AuthRateLimit('challengeRead')
   @ApiOperation({
     summary: 'Open sign-in requests for my account (pull fallback for push)',
@@ -65,7 +67,7 @@ export class ChallengesController {
   }
 
   @Get(':id')
-  @UseGuards(AccessTokenGuard, DeviceSignatureGuard)
+  @UseGuards(AccessTokenGuard)
   @AuthRateLimit('challengeRead')
   @ApiOperation({
     summary:
@@ -83,7 +85,11 @@ export class ChallengesController {
   @Post(':id/response')
   @HttpCode(HttpStatus.OK)
   // Body signature (one biometric prompt) instead of the header signature.
-  @UseGuards(AccessTokenGuard, ChallengeResponseSignatureGuard)
+  @UseGuards(
+    AccessTokenGuard,
+    ChallengeResponseSignatureGuard,
+    AttestationGateGuard,
+  )
   @AuthRateLimit('challengeRespond')
   @ApiOperation({
     summary:

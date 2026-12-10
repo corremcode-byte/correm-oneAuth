@@ -71,6 +71,7 @@ export async function runSeed(
         lockoutPolicy: DEFAULT_POLICIES.lockoutPolicy,
         sessionPolicy: DEFAULT_POLICIES.sessionPolicy,
         minAppVersion: DEFAULT_POLICIES.minAppVersion,
+        recoveryPolicy: DEFAULT_POLICIES.recoveryPolicy,
       },
     });
     result.policy = 'created';

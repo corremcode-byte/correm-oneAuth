@@ -68,6 +68,36 @@ describe('signOut', () => {
     expect(await ctx.storage.getRefreshToken()).toBeNull();
     expect(await ctx.keys.getPublicKey()).toBeNull();
   });
+
+  it('Phase 5: default sign-out keeps the accounts; "erase" wipes them; backup stops either way', async () => {
+    for (const eraseAccounts of [false, true]) {
+      const ctx = makeServices();
+      await ctx.keys.generateKey();
+      await ctx.client.acceptTokens(tokenPair(1));
+      await ctx.vault.unlock();
+      await ctx.vault.commit(
+        ctx.vault.stage({
+          type: 'totp',
+          issuer: 'GitHub',
+          accountName: 'alice',
+          secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+          algorithm: 'SHA1',
+          digits: 6,
+          period: 30,
+          counter: 0,
+        }),
+        { issuer: 'GitHub', accountName: 'alice', iconKey: 'generic' },
+      );
+      const stop = jest.fn();
+      ctx.backend.on('POST /auth/logout', { status: 204 });
+      await signOut({ ...ctx.services, backup: { stop } as never }, { eraseAccounts });
+      expect(stop).toHaveBeenCalledTimes(1);
+      ctx.vault.lock();
+      // Erase: file + key gone, so unlock starts a new empty vault.
+      await ctx.vault.unlock();
+      expect(ctx.vault.listAccounts()).toHaveLength(eraseAccounts ? 0 : 1);
+    }
+  });
 });
 
 describe('session events', () => {
@@ -81,6 +111,38 @@ describe('session events', () => {
     expect(useAuthStore.getState().sessionEnded).toBe('revoked');
     expect(await ctx.storage.getRefreshToken()).toBeNull();
     expect(await ctx.keys.getPublicKey()).toBeNull();
+  });
+
+  it('Phase 5: device_revoked -> session wiped AND the accounts vault erased', async () => {
+    const ctx = makeServices();
+    await ctx.keys.generateKey();
+    await ctx.storage.setRefreshToken('rt');
+    await ctx.storage.setBackupKey('YmFja3VwLWtleQ==');
+    const wipeDeviceData = jest.fn(async () => undefined);
+    sessionEvents(ctx.storage, ctx.keys, wipeDeviceData).onSessionEnded('device_revoked');
+    for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0));
+    expect(wipeDeviceData).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().sessionEnded).toBe('device_revoked');
+    expect(await ctx.storage.getRefreshToken()).toBeNull();
+    expect(await ctx.storage.getBackupKey()).toBeNull();
+    expect(await ctx.keys.getPublicKey()).toBeNull();
+  });
+
+  it('Phase 5: an ordinary revoke (sign-out elsewhere) keeps the accounts vault', async () => {
+    const ctx = makeServices();
+    const wipeDeviceData = jest.fn(async () => undefined);
+    sessionEvents(ctx.storage, ctx.keys, wipeDeviceData).onSessionEnded('revoked');
+    for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0));
+    expect(wipeDeviceData).not.toHaveBeenCalled();
+  });
+
+  it('Phase 5: device_revoked still ends the session when erasing the vault fails', async () => {
+    const ctx = makeServices();
+    sessionEvents(ctx.storage, ctx.keys, async () => {
+      throw new Error('disk busy');
+    }).onSessionEnded('device_revoked');
+    for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0));
+    expect(useAuthStore.getState().sessionEnded).toBe('device_revoked');
   });
 
   it('update required -> app status blocks the app', () => {

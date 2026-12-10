@@ -11,6 +11,24 @@ export interface AttestationInput {
   /** Server nonce the attestation must be bound to. */
   nonce: string;
   mode: AttestationMode;
+  /** Phase 7 (Android): key attestation certificates, base64 DER, leaf first. */
+  keyAttestationChain?: string[];
+  /** Phase 7 (iOS): App Attest key identifier, base64. */
+  appAttestKeyId?: string;
+  /** Phase 7: what the app claimed about its signing key. */
+  keyHardwareLevel?: 'secure_enclave' | 'strongbox' | 'tee' | 'software';
+  /** Phase 7: the registered device public key (SPKI DER, base64). */
+  publicKeySpki?: string;
+}
+
+/** Phase 7: detailed result (reasons are short machine codes, never secrets). */
+export interface AttestationReport {
+  outcome: AttestationOutcome;
+  reasons: string[];
+  /** Per-check results for the audit trail. */
+  checks: Record<string, unknown>;
+  /** iOS: attested App Attest public key (SPKI base64) to verify assertions later. */
+  appAttestPublicKey?: string;
 }
 
 /**
@@ -20,6 +38,8 @@ export interface AttestationInput {
  */
 export interface AttestationVerifier {
   verify(input: AttestationInput): Promise<AttestationOutcome>;
+  /** Phase 7: optional detailed variant (used when present). */
+  verifyDetailed?(input: AttestationInput): Promise<AttestationReport>;
 }
 
 export const ATTESTATION_VERIFIER = Symbol('ATTESTATION_VERIFIER');

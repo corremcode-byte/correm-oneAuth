@@ -2,6 +2,11 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import {
+  ALLOWED_ORIGIN,
+  type AdminBrowser,
+  adminHeaders,
+  adminLogin,
+  adminReauth,
   bearer,
   createTestApp,
   createUser,
@@ -21,6 +26,8 @@ describe('Admin API (e2e, superadmin only)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
   let admin: SignedInDevice & { userId: string };
+  /** Phase 6: the admin console session (cookie + CSRF), signed in with the phone. */
+  let browser: AdminBrowser;
   let regular: SignedInDevice;
   const server = () => app.getHttpServer();
 
@@ -38,6 +45,8 @@ describe('Admin API (e2e, superadmin only)', () => {
       userId: adminUser.id,
     };
     await flushRedis(app);
+    browser = await adminLogin(app, admin);
+    await flushRedis(app);
     regular = await signInFirstDevice(app, (await createUser(app)).email);
   });
 
@@ -54,16 +63,20 @@ describe('Admin API (e2e, superadmin only)', () => {
       ['get', '/admin/users'],
       ['get', '/admin/audit'],
       ['post', '/admin/users/invite'],
-    ] as const)('%s %s without a token -> 401', async (method, path) => {
-      await request(server())[method](path).expect(401);
+    ] as const)('%s %s without a session -> 401', async (method, path) => {
+      await request(server())
+        [method](path)
+        .set('Origin', ALLOWED_ORIGIN)
+        .expect(401);
     });
 
-    it('a regular user gets 403 FORBIDDEN', async () => {
-      const res = await request(server())
-        .get('/admin/users')
-        .set(bearer(regular.accessToken))
-        .expect(403);
-      expect(res.body.error.code).toBe('FORBIDDEN');
+    it('Phase 6: bearer tokens no longer work on admin routes (regular user AND superadmin) -> 401', async () => {
+      for (const token of [regular.accessToken, admin.accessToken]) {
+        await request(server())
+          .get('/admin/users')
+          .set(bearer(token))
+          .expect(401);
+      }
     });
   });
 
@@ -72,7 +85,7 @@ describe('Admin API (e2e, superadmin only)', () => {
       const email = uniqueEmail('invitee');
       const res = await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email, name: 'New Person' })
         .expect(201);
       expect(res.body.user).toMatchObject({
@@ -110,18 +123,18 @@ describe('Admin API (e2e, superadmin only)', () => {
       const existing = await createUser(app);
       const res = await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email: existing.email })
         .expect(409);
       expect(res.body.error.code).toBe('USER_EXISTS');
       await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email: 'bad' })
         .expect(400);
       await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email: uniqueEmail(), role: 'god' })
         .expect(400);
     });
@@ -130,12 +143,12 @@ describe('Admin API (e2e, superadmin only)', () => {
       const email = uniqueEmail('twice');
       await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email })
         .expect(201);
       await request(server())
         .post('/admin/users/invite')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ email })
         .expect(201);
       expect(await prisma.user.count({ where: { email } })).toBe(1);
@@ -146,19 +159,19 @@ describe('Admin API (e2e, superadmin only)', () => {
     it('lists with filters and cursor pagination', async () => {
       const page1 = await request(server())
         .get('/admin/users?limit=1')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(page1.body.items).toHaveLength(1);
       expect(page1.body.nextCursor).toBeTruthy();
       const page2 = await request(server())
         .get(`/admin/users?limit=1&cursor=${page1.body.nextCursor}`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(page2.body.items[0].id).not.toBe(page1.body.items[0].id);
 
       const admins = await request(server())
         .get('/admin/users?role=superadmin')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(
         (admins.body.items as Array<{ role: string }>).every(
@@ -173,7 +186,7 @@ describe('Admin API (e2e, superadmin only)', () => {
         .get(
           `/admin/users?q=${encodeURIComponent("' OR 1=1; DROP TABLE users; --")}`,
         )
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(res.body.items).toEqual([]);
       expect(await prisma.user.count()).toBeGreaterThan(0);
@@ -182,22 +195,37 @@ describe('Admin API (e2e, superadmin only)', () => {
     it('invalid query values -> 400 (limit > 100, unknown filter)', async () => {
       await request(server())
         .get('/admin/users?limit=500')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(400);
       await request(server())
         .get('/admin/users?sort=email')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(400);
     });
   });
 
   describe('PATCH /admin/users/:id/status', () => {
+    it('disable needs a fresh phone re-approval (403 REAUTH_REQUIRED without one)', async () => {
+      const target = await createUser(app);
+      const res = await request(server())
+        .patch(`/admin/users/${target.id}/status`)
+        .set(adminHeaders(browser))
+        .send({ action: 'disable' })
+        .expect(403);
+      expect(res.body.error.code).toBe('REAUTH_REQUIRED');
+      expect(
+        (await prisma.user.findUniqueOrThrow({ where: { id: target.id } }))
+          .status,
+      ).toBe('active');
+    });
+
     it('disable -> all sessions revoked; enable -> can sign in again', async () => {
       const target = await createUser(app);
       const device = await signInFirstDevice(app, target.email);
+      await adminReauth(app, admin, browser);
       const res = await request(server())
         .patch(`/admin/users/${target.id}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'disable' })
         .expect(200);
       expect(res.body.status).toBe('disabled');
@@ -209,14 +237,14 @@ describe('Admin API (e2e, superadmin only)', () => {
 
       const again = await request(server())
         .patch(`/admin/users/${target.id}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'disable' })
         .expect(409);
       expect(again.body.error.code).toBe('INVALID_STATE_TRANSITION');
 
       await request(server())
         .patch(`/admin/users/${target.id}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'enable' })
         .expect(200);
       await request(server())
@@ -236,7 +264,7 @@ describe('Admin API (e2e, superadmin only)', () => {
       });
       await request(server())
         .patch(`/admin/users/${target.id}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'unlock' })
         .expect(200);
       await request(server())
@@ -246,35 +274,37 @@ describe('Admin API (e2e, superadmin only)', () => {
     });
 
     it('cannot change own status; unknown id -> 404; bad id / action -> 400', async () => {
+      await adminReauth(app, admin, browser);
       const self = await request(server())
         .patch(`/admin/users/${admin.userId}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'disable' })
         .expect(400);
       expect(self.body.error.code).toBe('CANNOT_MODIFY_SELF');
       await request(server())
         .patch('/admin/users/0190a000-0000-7000-8000-000000000000/status')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'disable' })
         .expect(404);
       await request(server())
         .patch('/admin/users/not-a-uuid/status')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'disable' })
         .expect(400);
       await request(server())
         .patch(`/admin/users/${regular.deviceId}/status`)
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .send({ action: 'delete' })
         .expect(400);
     });
 
-    it('a regular user cannot disable anyone (403)', async () => {
+    it('a regular user cannot disable anyone (no admin session -> 401)', async () => {
       await request(server())
         .patch(`/admin/users/${admin.userId}/status`)
         .set(bearer(regular.accessToken))
+        .set('Origin', ALLOWED_ORIGIN)
         .send({ action: 'disable' })
-        .expect(403);
+        .expect(401);
     });
   });
 
@@ -282,12 +312,12 @@ describe('Admin API (e2e, superadmin only)', () => {
     it('returns events with filters + pagination and never secrets', async () => {
       const res = await request(server())
         .get('/admin/audit?limit=5')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(res.body.items.length).toBeGreaterThan(0);
       const filtered = await request(server())
         .get('/admin/audit?eventType=auth.login.success')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(200);
       expect(
         (filtered.body.items as Array<{ eventType: string }>).every(
@@ -297,7 +327,7 @@ describe('Admin API (e2e, superadmin only)', () => {
       if (res.body.nextCursor) {
         await request(server())
           .get(`/admin/audit?limit=5&cursor=${res.body.nextCursor}`)
-          .set(bearer(admin.accessToken))
+          .set(adminHeaders(browser))
           .expect(200);
       }
       const json = JSON.stringify(res.body);
@@ -308,15 +338,15 @@ describe('Admin API (e2e, superadmin only)', () => {
     it('bad cursor / bad filters -> 400', async () => {
       await request(server())
         .get('/admin/audit?cursor=zzzzzzzzzzzz')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(400);
       await request(server())
         .get('/admin/audit?eventType=DROP%20TABLE')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(400);
       await request(server())
         .get('/admin/audit?from=yesterday')
-        .set(bearer(admin.accessToken))
+        .set(adminHeaders(browser))
         .expect(400);
     });
   });

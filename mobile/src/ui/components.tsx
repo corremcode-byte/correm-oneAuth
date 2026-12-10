@@ -1,3 +1,4 @@
+import { AlertCircle, AlertTriangle, Check, Eye, EyeOff, Info } from 'lucide-react-native';
 import { useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -15,8 +16,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from './theme';
 
 /**
- * Scrollable, safe-area aware screen container. With `onRefresh` it gets
- * pull-to-refresh.
+ * Scrollable, safe-area aware screen container (Stitch: 20 px page margin,
+ * 16 px rhythm). With `onRefresh` it gets pull-to-refresh.
  */
 export function Screen({
   children,
@@ -31,12 +32,9 @@ export function Screen({
 }) {
   const t = useTheme();
   return (
-    <SafeAreaView
-      style={{ flex: 1, backgroundColor: t.colors.background }}
-      testID={testID}
-    >
+    <SafeAreaView style={{ flex: 1, backgroundColor: t.colors.background }} testID={testID}>
       <ScrollView
-        contentContainerStyle={{ padding: t.spacing.lg, gap: t.spacing.md }}
+        contentContainerStyle={{ padding: t.spacing.page, paddingBottom: t.spacing.xl, gap: t.spacing.md }}
         keyboardShouldPersistTaps="handled"
         refreshControl={
           onRefresh ? (
@@ -55,28 +53,22 @@ export function Screen({
   );
 }
 
-type Variant = 'body' | 'muted' | 'title' | 'heading' | 'small' | 'error';
+type Variant = 'body' | 'muted' | 'title' | 'heading' | 'small' | 'error' | 'label' | 'code';
 
-export function AppText({
-  variant = 'body',
-  style,
-  ...rest
-}: TextProps & { variant?: Variant }) {
+/** Text with the Stitch type scale (Inter; Source Code Pro for `code`). */
+export function AppText({ variant = 'body', style, ...rest }: TextProps & { variant?: Variant }) {
   const t = useTheme();
-  const sizes: Record<Variant, number> = {
-    body: t.font.body,
-    muted: t.font.body,
-    small: t.font.small,
-    title: t.font.title,
-    heading: t.font.heading,
-    error: t.font.body,
+  const spec: Record<Variant, { size: number; family: string; color: string; letterSpacing?: number; lineHeight?: number }> = {
+    body: { size: t.font.body, family: t.family.regular, color: t.colors.text, lineHeight: 22 },
+    muted: { size: t.font.body, family: t.family.regular, color: t.colors.textMuted, lineHeight: 22 },
+    small: { size: t.font.small, family: t.family.regular, color: t.colors.textMuted, lineHeight: 18 },
+    label: { size: t.font.label, family: t.family.semibold, color: t.colors.text, lineHeight: 20 },
+    title: { size: t.font.title, family: t.family.semibold, color: t.colors.text, letterSpacing: -0.2, lineHeight: 26 },
+    heading: { size: t.font.heading, family: t.family.bold, color: t.colors.text, letterSpacing: -0.5, lineHeight: 32 },
+    error: { size: t.font.body, family: t.family.regular, color: t.colors.danger, lineHeight: 22 },
+    code: { size: t.font.code, family: t.family.code, color: t.colors.text, letterSpacing: 3.5, lineHeight: 38 },
   };
-  const color =
-    variant === 'muted' || variant === 'small'
-      ? t.colors.textMuted
-      : variant === 'error'
-        ? t.colors.danger
-        : t.colors.text;
+  const s = spec[variant];
   return (
     <Text
       // Dynamic type: never disable font scaling.
@@ -84,9 +76,12 @@ export function AppText({
       accessibilityRole={variant === 'heading' || variant === 'title' ? 'header' : undefined}
       style={[
         {
-          fontSize: sizes[variant],
-          color,
-          fontWeight: variant === 'heading' || variant === 'title' ? '700' : '400',
+          fontSize: s.size,
+          fontFamily: s.family,
+          color: s.color,
+          letterSpacing: s.letterSpacing,
+          lineHeight: s.lineHeight,
+          fontVariant: variant === 'code' ? ['tabular-nums'] : undefined,
         },
         style,
       ]}
@@ -96,9 +91,9 @@ export function AppText({
 }
 
 /**
- * Button with a 48pt minimum target. While `loading` (or after the first
- * press until onPress settles) it ignores further presses: protection
- * against double-tap / duplicate submits.
+ * Button with a 48 dp minimum target (Stitch: 14 px corners). While
+ * `loading` (or after the first press until onPress settles) it ignores
+ * further presses: protection against double-tap / duplicate submits.
  */
 export function Button({
   label,
@@ -108,6 +103,7 @@ export function Button({
   loading = false,
   accessibilityHint,
   testID,
+  icon,
 }: {
   label: string;
   onPress: () => void | Promise<unknown>;
@@ -116,6 +112,8 @@ export function Button({
   loading?: boolean;
   accessibilityHint?: string;
   testID?: string;
+  /** Optional leading icon (decorative). */
+  icon?: ReactNode;
 }) {
   const t = useTheme();
   const inFlight = useRef(false);
@@ -140,13 +138,17 @@ export function Button({
       ? t.colors.primary
       : variant === 'danger'
         ? t.colors.danger
-        : 'transparent';
+        : variant === 'secondary'
+          ? t.colors.surfaceAlt
+          : 'transparent';
   const fg =
     variant === 'primary'
       ? t.colors.onPrimary
       : variant === 'danger'
         ? t.colors.onDanger
-        : t.colors.primary;
+        : variant === 'secondary'
+          ? t.colors.text
+          : t.colors.primary;
 
   return (
     <Pressable
@@ -161,36 +163,38 @@ export function Button({
         styles.button,
         {
           minHeight: t.minTouch,
+          paddingVertical: variant === 'link' ? 8 : 13,
+          paddingHorizontal: variant === 'link' ? 4 : 18,
           backgroundColor: bg,
-          borderRadius: t.radius.md,
-          borderColor: variant === 'secondary' ? t.colors.border : 'transparent',
+          borderRadius: t.radius.button,
+          borderColor: variant === 'secondary' ? t.colors.hairline : 'transparent',
           borderWidth: variant === 'secondary' ? 1 : 0,
-          opacity: isDisabled ? 0.55 : pressed ? 0.85 : 1,
+          opacity: isDisabled ? 0.5 : pressed ? 0.85 : 1,
+          transform: [{ scale: pressed && !isDisabled ? 0.98 : 1 }],
         },
       ]}
     >
       {isBusy ? (
         <ActivityIndicator color={fg} accessibilityLabel="Loading" />
       ) : (
-        <Text
-          allowFontScaling
-          style={{
-            color: fg,
-            fontSize: t.font.body,
-            fontWeight: '600',
-            textDecorationLine: variant === 'link' ? 'underline' : 'none',
-          }}
-        >
-          {label}
-        </Text>
+        <View style={styles.row}>
+          {icon ? <View style={{ marginRight: 8 }}>{icon}</View> : null}
+          <Text
+            allowFontScaling
+            style={{ color: fg, fontSize: t.font.label, fontFamily: t.family.semibold }}
+          >
+            {label}
+          </Text>
+        </View>
       )}
     </Pressable>
   );
 }
 
 /**
- * Labelled text field. Secret fields disable autocorrect / suggestions /
- * keyboard learning (doc 9.1) and support show/hide.
+ * Labelled text field (Stitch: 12 px corners, focus ring). Secret fields
+ * disable autocorrect / suggestions / keyboard learning (doc 9.1) and
+ * support show / hide.
  */
 export function TextField({
   label,
@@ -198,6 +202,8 @@ export function TextField({
   secret = false,
   hint,
   testID,
+  onFocus,
+  onBlur,
   ...input
 }: TextInputProps & {
   label: string;
@@ -208,12 +214,25 @@ export function TextField({
 }) {
   const t = useTheme();
   const [visible, setVisible] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const borderColor = error ? t.colors.danger : focused ? t.colors.primary : t.colors.border;
   return (
-    <View style={{ gap: t.spacing.xs }}>
-      <AppText variant="small" nativeID={`${testID ?? label}-label`}>
+    <View style={{ gap: 6 }}>
+      <AppText variant="small" nativeID={`${testID ?? label}-label`} style={{ color: t.colors.text, fontFamily: t.family.medium }}>
         {label}
       </AppText>
-      <View style={styles.row}>
+      <View
+        style={[
+          styles.row,
+          {
+            minHeight: t.minTouch + 4,
+            backgroundColor: t.colors.surface,
+            borderColor,
+            borderWidth: focused || error ? 1.5 : 1,
+            borderRadius: t.radius.md,
+          },
+        ]}
+      >
         <TextInput
           accessibilityLabel={label}
           accessibilityLabelledBy={`${testID ?? label}-label`}
@@ -229,15 +248,21 @@ export function TextField({
             : {})}
           placeholderTextColor={t.colors.textMuted}
           testID={testID}
+          onFocus={(e) => {
+            setFocused(true);
+            onFocus?.(e);
+          }}
+          onBlur={(e) => {
+            setFocused(false);
+            onBlur?.(e);
+          }}
           style={[
             styles.input,
             {
-              minHeight: t.minTouch,
+              minHeight: t.minTouch + 2,
               color: t.colors.text,
-              backgroundColor: t.colors.surface,
-              borderColor: error ? t.colors.danger : t.colors.border,
-              borderRadius: t.radius.md,
               fontSize: t.font.body,
+              fontFamily: t.family.regular,
             },
           ]}
           {...input}
@@ -250,17 +275,17 @@ export function TextField({
             style={[styles.toggle, { minHeight: t.minTouch, minWidth: t.minTouch }]}
             testID={testID ? `${testID}-toggle` : undefined}
           >
-            <AppText variant="small">{visible ? 'Hide' : 'Show'}</AppText>
+            {visible ? (
+              <EyeOff size={20} color={t.colors.textMuted} strokeWidth={1.75} />
+            ) : (
+              <Eye size={20} color={t.colors.textMuted} strokeWidth={1.75} />
+            )}
           </Pressable>
         ) : null}
       </View>
       {hint && !error ? <AppText variant="small">{hint}</AppText> : null}
       {error ? (
-        <AppText
-          variant="error"
-          accessibilityLiveRegion="polite"
-          testID={testID ? `${testID}-error` : undefined}
-        >
+        <AppText variant="error" accessibilityLiveRegion="polite" testID={testID ? `${testID}-error` : undefined} style={{ fontSize: t.font.small }}>
           {error}
         </AppText>
       ) : null}
@@ -268,13 +293,7 @@ export function TextField({
   );
 }
 
-export function ErrorBanner({
-  message,
-  testID = 'error-banner',
-}: {
-  message: string | null;
-  testID?: string;
-}) {
+export function ErrorBanner({ message, testID = 'error-banner' }: { message: string | null; testID?: string }) {
   const t = useTheme();
   if (!message) return null;
   return (
@@ -283,30 +302,52 @@ export function ErrorBanner({
       accessibilityLiveRegion="assertive"
       testID={testID}
       style={{
-        padding: t.spacing.md,
+        flexDirection: 'row',
+        gap: 10,
+        padding: 14,
         borderRadius: t.radius.md,
-        backgroundColor: t.colors.surfaceAlt,
-        borderLeftWidth: 4,
-        borderLeftColor: t.colors.danger,
+        backgroundColor: t.colors.dangerBg,
+        borderWidth: 1,
+        borderColor: t.colors.danger,
       }}
     >
-      <AppText>{message}</AppText>
+      <AlertCircle size={20} color={t.colors.danger} strokeWidth={1.75} />
+      <AppText style={{ flex: 1 }}>{message}</AppText>
     </View>
   );
 }
 
-export function InfoBox({ children, testID }: { children: ReactNode; testID?: string }) {
+export function InfoBox({
+  children,
+  testID,
+  tone = 'info',
+}: {
+  children: ReactNode;
+  testID?: string;
+  /** `warning` for things the user should fix (clock drift, offline ...). */
+  tone?: 'info' | 'warning';
+}) {
   const t = useTheme();
+  const warning = tone === 'warning';
   return (
     <View
       testID={testID}
       style={{
-        padding: t.spacing.md,
+        flexDirection: 'row',
+        gap: 10,
+        padding: 14,
         borderRadius: t.radius.md,
-        backgroundColor: t.colors.warningBg,
+        backgroundColor: warning ? t.colors.warningBg : t.colors.primaryContainer,
+        borderWidth: 1,
+        borderColor: warning ? t.colors.warning : t.colors.hairline,
       }}
     >
-      {children}
+      {warning ? (
+        <AlertTriangle size={20} color={t.colors.warning} strokeWidth={1.75} />
+      ) : (
+        <Info size={20} color={t.colors.primary} strokeWidth={1.75} />
+      )}
+      <View style={{ flex: 1, gap: 6 }}>{children}</View>
     </View>
   );
 }
@@ -316,22 +357,38 @@ export function EmptyState({
   message,
   action,
   testID,
+  icon,
 }: {
   title: string;
   message: string;
   action?: ReactNode;
   testID?: string;
+  /** Optional illustration icon (decorative). */
+  icon?: ReactNode;
 }) {
   const t = useTheme();
   return (
-    <View
-      testID={testID}
-      style={{ alignItems: 'center', gap: t.spacing.md, paddingVertical: t.spacing.xl }}
-    >
+    <View testID={testID} style={{ alignItems: 'center', gap: t.spacing.md, paddingVertical: t.spacing.xl }}>
+      {icon ? (
+        <View
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+          style={{
+            width: 72,
+            height: 72,
+            borderRadius: 36,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: t.colors.primaryContainer,
+          }}
+        >
+          {icon}
+        </View>
+      ) : null}
       <AppText variant="title" style={{ textAlign: 'center' }}>
         {title}
       </AppText>
-      <AppText variant="muted" style={{ textAlign: 'center' }}>
+      <AppText variant="muted" style={{ textAlign: 'center', maxWidth: 320 }}>
         {message}
       </AppText>
       {action}
@@ -342,11 +399,7 @@ export function EmptyState({
 export function LoadingView({ label = 'Loading' }: { label?: string }) {
   const t = useTheme();
   return (
-    <View
-      style={{ padding: t.spacing.xl, alignItems: 'center' }}
-      accessibilityLabel={label}
-      testID="loading"
-    >
+    <View style={{ padding: t.spacing.xl, alignItems: 'center' }} accessibilityLabel={label} testID="loading">
       <ActivityIndicator color={t.colors.primary} />
     </View>
   );
@@ -371,21 +424,21 @@ export function Checkbox({
       accessibilityState={{ checked }}
       onPress={() => onChange(!checked)}
       testID={testID}
-      style={[styles.row, { minHeight: t.minTouch, gap: t.spacing.sm }]}
+      style={[styles.row, { minHeight: t.minTouch, gap: 12 }]}
     >
       <View
         style={{
           width: 24,
           height: 24,
-          borderRadius: 4,
-          borderWidth: 2,
+          borderRadius: 7,
+          borderWidth: 1.5,
           borderColor: checked ? t.colors.primary : t.colors.border,
           backgroundColor: checked ? t.colors.primary : 'transparent',
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
-        {checked ? <Text style={{ color: t.colors.onPrimary }}>✓</Text> : null}
+        {checked ? <Check size={16} color={t.colors.onPrimary} strokeWidth={2.5} /> : null}
       </View>
       <AppText style={{ flex: 1 }}>{label}</AppText>
     </Pressable>
@@ -393,12 +446,8 @@ export function Checkbox({
 }
 
 const styles = StyleSheet.create({
-  button: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-  },
+  button: { alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center' },
-  input: { flex: 1, borderWidth: 1, paddingHorizontal: 12 },
-  toggle: { alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
+  input: { flex: 1, paddingHorizontal: 14 },
+  toggle: { alignItems: 'center', justifyContent: 'center' },
 });

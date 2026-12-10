@@ -26,11 +26,26 @@ export type UnlockResult =
   | { ok: true }
   | { ok: false; reason: 'canceled' | 'failed' | 'lockout' | 'unavailable' };
 
-export async function authenticate(promptMessage: string): Promise<UnlockResult> {
+/**
+ * `preferDeviceCredential` (Stitch "Use PIN"): there is no credential-only
+ * mode in expo-local-authentication, so the SAME OS prompt is opened with
+ * text that points to its built-in "Use PIN" (Android) / "Use Passcode"
+ * (iOS) button. The device PIN / pattern / password is always accepted.
+ */
+export async function authenticate(
+  promptMessage: string,
+  options: { preferDeviceCredential?: boolean } = {},
+): Promise<UnlockResult> {
   const result = await LocalAuthentication.authenticateAsync({
     promptMessage,
     cancelLabel: 'Cancel',
     disableDeviceFallback: false,
+    ...(options.preferDeviceCredential
+      ? {
+          promptDescription: 'Tap "Use PIN" to enter your phone PIN, pattern or password.',
+          fallbackLabel: 'Use Passcode',
+        }
+      : {}),
   });
   if (result.success) return { ok: true };
   switch (result.error) {

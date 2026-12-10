@@ -308,6 +308,35 @@ describe('ApiClient — tokens and single-flight refresh', () => {
     },
   );
 
+  it('Phase 5: 401 DEVICE_REVOKED on any call -> device_revoked (no refresh attempt)', async () => {
+    const onSessionEnded = jest.fn();
+    const { backend, client } = await signedIn({ events: { onSessionEnded } });
+    await client.acceptTokens(tokenPair(1));
+    backend.on('GET /me', {
+      status: 401,
+      body: errorBody(401, 'DEVICE_REVOKED', 'This device was removed.', { wipe: true }),
+    });
+    await expect(
+      client.request({ method: 'GET', path: '/me', auth: 'bearer', schema: meSchema }),
+    ).rejects.toMatchObject({ status: 401, code: 'DEVICE_REVOKED' });
+    expect(onSessionEnded).toHaveBeenCalledWith('device_revoked', expect.any(ApiError));
+    expect(backend.calls('POST /auth/refresh')).toHaveLength(0);
+    expect(client.hasAccessToken()).toBe(false);
+  });
+
+  it('Phase 5: refresh answered with DEVICE_REVOKED -> device_revoked', async () => {
+    const onSessionEnded = jest.fn();
+    const { backend, client } = await signedIn({ events: { onSessionEnded } });
+    backend.on('POST /auth/refresh', {
+      status: 401,
+      body: errorBody(401, 'DEVICE_REVOKED', 'This device was removed.', { wipe: true }),
+    });
+    await expect(
+      client.request({ method: 'GET', path: '/me', auth: 'bearer', schema: meSchema }),
+    ).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(onSessionEnded).toHaveBeenCalledWith('device_revoked', expect.any(ApiError));
+  });
+
   it('refresh failing because of the network does NOT end the session', async () => {
     const onSessionEnded = jest.fn();
     const { backend, client } = await signedIn({ events: { onSessionEnded } });
@@ -469,19 +498,34 @@ describe('Phase 4 endpoints', () => {
     await expect(services.api.respondChallenge(CID, 'deny')).rejects.toMatchObject({ status: 401 });
   });
 
-  it('pending / single challenge are bearer + header-signed GETs and are NOT retried (each costs a prompt)', async () => {
-    const { backend, client, services } = await signedIn();
+  it('pending / single challenge are bearer-only GETs: no device headers, no biometric prompt, retried on 503', async () => {
+    const { backend, client, services, keys } = await signedIn();
     await client.acceptTokens(tokenPair(1));
-    backend.on('GET /challenges/pending', { status: 503, body: errorBody(503, 'SERVICE_UNAVAILABLE', 'x') });
-    backend.on('GET /challenges/pending', { status: 200, body: { challenges: [view] } });
-    await expect(services.api.pendingChallenges()).rejects.toMatchObject({ status: 503 });
-    expect(backend.calls('GET /challenges/pending')).toHaveLength(1);
+    backend
+      .on('GET /challenges/pending', { status: 503, body: errorBody(503, 'SERVICE_UNAVAILABLE', 'x') })
+      .on('GET /challenges/pending', { status: 200, body: { challenges: [view] } });
     expect((await services.api.pendingChallenges()).challenges).toHaveLength(1);
+    expect(backend.calls('GET /challenges/pending')).toHaveLength(2);
     backend.on(`GET /challenges/${CID}`, { status: 200, body: view });
     expect((await services.api.getChallenge(CID)).remainingAttempts).toBe(3);
-    const [req] = backend.calls(`GET /challenges/${CID}`);
-    expect(req!.headers['x-oneauth-signature']).toBeDefined();
-    expect(req!.headers.authorization).toContain('Bearer');
+    for (const req of [...backend.calls('GET /challenges/pending'), ...backend.calls(`GET /challenges/${CID}`)]) {
+      expect(req.headers.authorization).toContain('Bearer');
+      expect(req.headers['x-oneauth-signature']).toBeUndefined();
+      expect(req.headers['x-oneauth-device-id']).toBeUndefined();
+      expect(req.headers['x-oneauth-nonce']).toBeUndefined();
+    }
+    expect(keys.prompts).toEqual([]);
+  });
+
+  it('pending: biometric key is never touched, even when the key would fail', async () => {
+    const onSessionEnded = jest.fn();
+    const { backend, client, services, keys } = await signedIn({ events: { onSessionEnded } });
+    await client.acceptTokens(tokenPair(1));
+    keys.nextSignError = new DeviceKeyError('canceled', 'cancel');
+    backend.on('GET /challenges/pending', { status: 200, body: { challenges: [view] } });
+    expect((await services.api.pendingChallenges()).challenges).toHaveLength(1);
+    expect(keys.prompts).toEqual([]);
+    expect(onSessionEnded).not.toHaveBeenCalled();
   });
 
   it('challenge-status / cancel send the token in a header (never in the URL), no auth', async () => {

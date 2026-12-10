@@ -54,6 +54,7 @@ describe('labels and formatting', () => {
     expect(requestTitle({ type: 'device_registration' })).toBe(
       'Add a new phone to your account?',
     );
+    expect(requestTitle({ type: 'generic' })).toBe('Confirm an admin action?');
     expect(requestTitle({ type: 'login_admin' })).toBe(
       'Are you trying to sign in?',
     );

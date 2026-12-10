@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { AuditEvent } from '../audit/audit-events.js';
 import { AuditService } from '../audit/audit.service.js';
 import { randomToken, sha256 } from '../common/crypto.js';
@@ -9,6 +9,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PoliciesService } from '../policies/policies.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { RiskService } from '../risk/risk.service.js';
 import { AccessTokenService } from './access-token.service.js';
 
 type Db = PrismaService | Prisma.TransactionClient;
@@ -41,6 +42,8 @@ export class RefreshTokenService {
     private readonly policies: PoliciesService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    /** Phase 7: impossible travel + reuse alert (optional for unit tests). */
+    @Optional() private readonly risk?: RiskService,
   ) {}
 
   /** Starts a new token family for a freshly registered / signed-in device. */
@@ -216,6 +219,7 @@ export class RefreshTokenService {
       ctx,
       metadata: { familyId: row.familyId },
     });
+    await this.risk?.recordSignIn(row.userId, ctx, 'refresh');
     return {
       tokenType: 'Bearer',
       accessToken: access.token,
@@ -258,6 +262,7 @@ export class RefreshTokenService {
         'refresh_reuse',
         { at: new Date().toISOString() },
       );
+      await this.risk?.recordRefreshReuse(row.userId, ctx, row.familyId);
     }
   }
 
