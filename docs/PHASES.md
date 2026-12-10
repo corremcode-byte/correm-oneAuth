@@ -116,12 +116,14 @@ Scope lock: **Android app + backend + web admin console**. No desktop builds. No
   - Expo account + first APK;
   - Firebase.
 
-### Decisions (open)
+### Decisions (taken by the user on 2026-12-10)
 
-1. Recovery-request **cancel** from a failed device stays allowed in enforce mode, because cancelling only protects the user. To block it, change one line in `assisted-recovery.controller.ts`.
-2. Release APKs require HTTPS (no cleartext). LAN-only testing uses the development profile or a Cloudflare quick tunnel.
-3. Remaining Stitch items (list in `stitch-compare-mobile/README.md`, items 1–13 and 15): which ones to build, if any.
-4. Mobile `css-what` / jest tooling advisories: wait for Expo SDK / Jest updates (npm only offers downgrades).
+1. Recovery-request **cancel** from a failed device stays allowed in enforce mode (cancelling only protects the user).
+2. Release APKs require HTTPS (no cleartext). The team deploys to a VPS with HTTPS.
+3. Mobile `css-what` / jest tooling advisories: accepted (tooling only, not reachable); revisit with the next Expo SDK / Jest updates.
+4. Remaining Stitch items (GeoIP, glass blur, desktop devices, ...): **none** will be built now; the owner asks if one is needed later.
+
+Handover for the person who deploys: [DEPLOY-AND-APK-HANDOVER.md](DEPLOY-AND-APK-HANDOVER.md) (also given as a PDF).
 
 ---
 

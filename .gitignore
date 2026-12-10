@@ -157,3 +157,6 @@ tmp/
 #   mobile: cd mobile && npm run web:export && STITCH_SCREENSHOTS=1 npx playwright test e2e/stitch-screens.spec.ts
 docs/stitch-compare/
 docs/stitch-compare-mobile/
+
+# Generated PDF exports of the docs (source of truth = the .md files)
+docs/*.pdf

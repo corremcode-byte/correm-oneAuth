@@ -56,7 +56,15 @@ Backend `.env` mein `TRUST_PROXY_HOPS=1` rakho, taaki client IP sahi aaye. Tunne
 
 ## 3. EAS environment variables set karo
 
-Ye values EAS ke server par rakho, file mein nahi. Ek baar har profile ke liye:
+Ye values EAS ke server par rakho, file mein nahi. EAS cloud build local `.env` files use nahi karta. Ek baar har profile ke liye karo.
+
+Sabse aasaan tareeka web dashboard hai: expo.dev → project → **Environment variables**. Agar CLI version mein `env:create` na mile to `npx eas-cli env:create --help` chalao, aur `env:set` same flags ke saath try karo. File variables (`google-services.json`) dashboard se upload karna sabse aasaan hai.
+
+```powershell
+npx eas-cli env:create --name EAS_PROJECT_ID --value <project id> --environment preview --visibility plaintext
+```
+
+Phir:
 
 ```powershell
 cd mobile

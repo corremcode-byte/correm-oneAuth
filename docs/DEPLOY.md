@@ -57,7 +57,7 @@ sudo apt -y install valkey-server || sudo apt -y install redis-server
 sudo systemctl enable --now valkey-server   # ya redis-server
 ```
 
-Strong password generate karne ke liye: `openssl rand -base64 32`.
+Strong password generate karne ke liye: `openssl rand -hex 32`. DB / Valkey passwords `DATABASE_URL` / `REDIS_URL` ke andar jaate hain, aur base64 ke `+ / =` URL ko tod dete hain, isliye yahan **hex** use karo.
 
 ## 4. Code, build, env file
 
@@ -180,7 +180,8 @@ sudo certbot renew --dry-run
 **Admin console build.** Ye build apne PC ya VPS par kar sakte ho:
 ```bash
 cd frontend
-VITE_API_BASE_URL=https://auth.example.com npm ci && npm run build   # CSP connect-src isi origin par banta hai
+npm ci
+VITE_API_BASE_URL=https://auth.example.com npm run build   # variable build command ko milna chahiye; CSP connect-src isi origin par banta hai
 sudo rsync -a --delete dist/ /var/www/oneauth-admin/
 ```
 
